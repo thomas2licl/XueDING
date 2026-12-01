@@ -72,6 +72,7 @@
 | 23 | 11-20 | "已记录"未落文件 | 说了≠记了,先写文件再声明 | 进度 §7 |
 | 32 | 11-25 | git push/fetch 直连 github.com 443 超时 | git 不读 Windows 系统代理;push 加 `-c http.proxy=http://127.0.0.1:7897`（系统代理端口,仅本次命令生效） | 进度 §2 |
 | 44 | 12-01 | 临时自测 include `esp_timer.h`,但 `app_storage` 组件未声明 `esp_timer` 依赖 → build 报 No such file | 组件内新增头文件依赖必须同步 `REQUIRES`/`PRIV_REQUIRES`;本阶段为保持只改两个文件,改用静态 FreeRTOS 清理任务绕开该依赖 | 进度 §6.9 五 |
+| 45 | 12-01 | 带 `-c http.proxy=http://127.0.0.1:7897` push 仍失败:`schannel: failed to receive handshake, SSL/TLS connection failed`;但 `curl -x http://127.0.0.1:7897 https://github.com` 返回 200、直连超时 → 代理本身通,是 git 默认 Windows SSL 后端 schannel 与代理 TLS 隧道握手不兼容 | push 加 `-c http.sslBackend=openssl`（与 #32 的代理参数叠加）:`git -c http.sslBackend=openssl -c http.proxy=http://127.0.0.1:7897 push origin master`;不要盲目重试 schannel,先 curl 验证代理再换后端 | 进度 §2 |
 
 ### WiFi / 内存挤压（2026-11-21 全天,9 轮战役终通）
 
