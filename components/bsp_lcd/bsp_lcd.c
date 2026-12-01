@@ -62,7 +62,7 @@ static const char *TAG = "bsp_lcd";
 
 static SemaphoreHandle_t s_lvgl_mux = NULL;
 static SemaphoreHandle_t s_flush_done_sem = NULL;
-static uint16_t *s_trans_buf = NULL;      /* DMA 内部 RAM 中转缓冲 ×2（乒乓） */
+static uint16_t *s_trans_buf = NULL;      /* tile 旋转中转缓冲 ×2（乒乓）,2026-11-21 起在 PSRAM;esp_lcd 发送时 SPI 驱动另在内部 RAM 开 22.5KB 临时块,见进度 §6.9 */
 static uint16_t *s_trans_buf2 = NULL;
 static esp_lcd_panel_handle_t s_panel = NULL;
 static lv_display_rotation_t s_rotation = DEFAULT_ROTATION;
@@ -150,7 +150,7 @@ static void rot_strip_to_block(const uint16_t *src, uint16_t *dst,
  * 实测从全帧 PSRAM 旋转的 ~148ms/帧 优化到 ~15ms/帧（全屏 10 块）。 */
 static void bsp_lcd_flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * color_p)
 {
-    const int block_h = LCD_TILE_BLOCK_H;                     /* 物理块行数（2026-11-21 起随 user_config,32 行=11KB 为 WiFi 让内存） */
+    const int block_h = LCD_TILE_BLOCK_H;                     /* 物理块行数（user_config.h 当前为 64;早期 32 行=11KB 系为 WiFi 让内部 RAM,中转缓冲搬 PSRAM 后改为 64） */
     /* 前缀刷:两方向均全量刷到最深块（90 因 canvas 类左侧脏区天然全刷;270 若
      * 按脏区截断会只刷短前缀,与 0x3C 续写时序存在随机残留,2026-11-20 真机
      * 定稿:统一全量,多刷块的代价 ~10ms 可接受,换取两方向行为一致） */
@@ -438,8 +438,12 @@ esp_err_t bsp_lcd_init(void)
     uint8_t *buffer_1 = (uint8_t *)heap_caps_malloc(BUFF_SIZE, MALLOC_CAP_SPIRAM);
     assert(buffer_1);
     /* tile 旋转中转缓冲 ×2 移 PSRAM（2026-11-21,用户建议:WiFi esf 池需大块连续
-     * 内部 RAM——S3 GDMA 支持 PSRAM 源,4 字节对齐即可;QSPI 40MHz 带宽足够,
-     * 代价是传输略慢。曾长期 MALLOC_CAP_DMA 内部分配(44KB→11KB 三轮裁剪) */
+     * 内部 RAM——S3 GDMA 硬件支持 PSRAM 源、4 字节对齐即可;QSPI 40MHz 带宽足够,
+     * 代价是传输略慢。曾长期 MALLOC_CAP_DMA 内部分配(44KB→11KB 三轮裁剪)。
+     * 2026-12-01 更正:硬件虽支持,但 esp_lcd 的 panel_io_spi_tx_color 从不带
+     * SPI_TRANS_DMA_USE_PSRAM 标志,SPI 驱动发送时仍把 PSRAM 缓冲拷进内部 RAM
+     * 的 22.5KB 临时块再发（最后一块常驻到下一笔事务才回收）,见进度 §6.9。
+     * 想真正从 PSRAM 直发须给事务带该标志,属 §6.9 第③项待办 */
     s_trans_buf = (uint16_t *)heap_caps_aligned_alloc(16, LVGL_DMA_BUFF_LEN, MALLOC_CAP_SPIRAM);
     assert(s_trans_buf);
     s_trans_buf2 = (uint16_t *)heap_caps_aligned_alloc(16, LVGL_DMA_BUFF_LEN, MALLOC_CAP_SPIRAM);
