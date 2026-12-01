@@ -286,9 +286,10 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 - [x] 读 app_net `heap[...]` 探针日志,校准 PROJECT_MEMORY WiFi 初始化峰值（51K/40K）与内部 RAM 总账（**2026-11-26 完成**:现板连上热点,四点齐全——before-init 38883 → after-init 15223 → start 最低 13167 → got-ip 最低 11231,全链路峰值 27652 字节=27.0 KiB;11-25 未连 WiFi 的两次为 29148~29320;51K/40K 不成立,实测已入 PROJECT_MEMORY;总账当时为估算未改,**2026-11-28 已按阶段实测重做,见 §6.9**）
 - [ ] **JS 方案生死线实验**：PSRAM 任务栈（xTaskCreateStatic+SPIRAM 栈缓冲）——①正常跑 **✅ 2026-11-27 实测通过** ③栈高水位与切换延迟 **✅ 已量**（同一份负载比内部栈慢约 1%、切换往返与内部栈无差别、不崩;数字与原始日志见 §6.8"实测记录"）②**"零 flash 接触"纪律验证 ✅ 2026-11-27 实测通过**（"其他任务写 flash 时本任务仅被中断"属实:PSRAM 栈任务最长被停 28ms,数据与栈完好;顺带实测写 flash 撞上屏幕刷新也无害,见 §6.8。脚本任务设计为永不碰 flash;"自己调 flash/NVS 必崩"仍是官方文档结论,未实测）;PSRAM 水位探针（MALLOC_CAP_SPIRAM）未加,加后把 PSRAM 余量变成精确数
 - [ ] JS 引擎 spike（栈实验通过才做——①②③ 已通过,可以开工）：首选试官方组件 `makgordon/esp-mquickjs`（组件注册表现成,ESP32-S3 支持）;对照 QuickJS-NG（async/await 对 AI 生成友好,esp-mquickjs 功能子集待确认）;量基准/TLS 缓冲落点/GC 停顿
-- [ ] （不依赖板子）JS 卡片 API 契约文档：卡片 schema + native API 表 + net.fetch 护栏（max_bytes/timeout/限流）+ 凭证 NVS 按名引用 + 沙箱规则（零 flash 接触）+ 渲染分级
+- [ ] （不依赖板子）JS 卡片 API 契约文档：卡片 schema + native API 表 + net.fetch 护栏（max_bytes/timeout/限流）+ 凭证 NVS 按名引用 + 沙箱规则（零 flash 接触,NVS/文件经 `storage_task`,第一阶段已建,见 §6.9 五）+ 渲染分级
 - [ ] **XIP from PSRAM 验证**（前置的栈实验 ①②③ 已通过）：开 `CONFIG_SPIRAM_XIP_FROM_PSRAM` 后,PSRAM 栈任务能否安全调用 flash 驱动（文档称写 flash 期间不关缓存）;量 PSRAM 多占多少、开机变慢多少。依据与风险见 §6.8
 - [ ] **为语音腾内部 RAM**:五项做法与估算见 §6.9"三、下一步";**第①项关颜色格式已落地 ✅ 2026-12-01——稳态余量 110,443 字节/最大连续块 48KB,语音缺口（65~78KB）已补平,验收记录 §6.9 四**;②~④视语音引入时实测占用再决定是否继续;每项改完上板对比余量、刷新和显示
+- [ ] **统一 Flash 任务后续**：`storage_task` 第一阶段已建并上板验收（§6.9 五）;待把 `app_alarm` 等 app 层 NVS 读写全部改道该任务,再单独引入 LittleFS 大文件分块接口
 
 ### 6.7 旋转振荡 bug 档案（2026-11-14,记录在案暂不修）
 
@@ -612,7 +613,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - [x] 关掉用不到的 7 个 LVGL 颜色格式开关 ✅ 2026-12-01 验收记录见本节"四"——稳态内部堆 +95.1KB,语音缺口补平
 - [ ] LVGL 内存池搬 PSRAM;沙漏页画布搬 PSRAM
 - [ ] 屏幕传输改直接从 PSRAM 发,去掉 22.5KB 中转块
-- [ ] 任务栈搬 PSRAM,另建内部栈的 flash 专用任务
+- [ ] 任务栈搬 PSRAM（前置的内部栈 flash 专用任务 `storage_task` 已建并验收,见本节"五";`app_alarm` 等 NVS 改道与搬栈本身仍待完成）
 - [ ] （可选）LVGL 热代码移出 IRAM、WiFi 的 IRAM 优化开关、WiFi 不用时注销
 
 **四、第①项上板验收记录（2026-12-01,改动已入正式配置 sdkconfig.defaults）**
@@ -633,6 +634,16 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - `components/esp_lcd/spi/esp_lcd_panel_io_spi.c`（`panel_io_spi_tx_color` 直接把 color 指针当 `tx_buffer` 入队,从不设该标志;在途事务在下一次 `tx_param` 开头才回收,所以最后一块的中转块常驻）
 - `components/esp_driver_spi/src/gpspi/spi_common.c`（SPI 的 GDMA 通道已配 `access_ext_mem = true`;S3 是 AHB GDMA 版本 1,自动对齐——带上标志即可直传）
 - LVGL: `managed_components/lvgl__lvgl/Kconfig`、`env_support/cmake/esp.cmake`（`LV_ATTRIBUTE_FAST_MEM=IRAM_ATTR`）、`src/stdlib/builtin/lv_mem_core_builtin.c`（`work_mem_int` 静态池、`lv_mem_add_pool()`）、`src/draw/sw/blend/`（各 `lv_draw_sw_blend_to_*.c` 整文件受 `LV_DRAW_SW_SUPPORT_*` 控制）、`src/core/lv_refr.c`（需要透明度的中间层用 ARGB8888）
+
+**五、统一 Flash 任务第一阶段验收记录（2026-12-01,为 §6.9 第⑤项与 JS 零 flash 接触铺路）**
+
+- 范围:只改 `components/app_storage/app_storage.c/.h`;未改 `app_alarm.c`、`main.c`、分区表、sdkconfig,未引入 LittleFS/OTA。
+- 实现:`app_storage_init()` 创建静态内部 RAM 栈 `storage_task`（4KB、core 1、prio 3、8 项请求队列）,`nvs_flash_init()` 一并移入;对外提供 `app_storage_nvs_get_blob/set_blob/set_blob_async/erase_key`。同步请求 5s 超时且处理"超时后后台完成"竞态;异步写入在入队前复制数据,适合 slow_tick。NVS 实际读写的缓冲由 app_storage 在内部 RAM 分配,调用方栈/数据可在 PSRAM;读回数据也在 Flash 操作完成后才拷回调用方。单 blob 硬上限 4096B,与架构 §7.2 的 ~4000B 约束一致。
+- 上板验证（COM9,临时 PSRAM 栈测试任务,量完即撤）:调用方栈 `0x3c302832`,同步写/读回、异步覆盖/读回、删除、删除后读不到共 6 项全 PASS、0 failures;异步写完成日志 `ll/st_test (257 B)`;`storage_task` 栈高水位用 1976/4096B;自测前后内部堆均 102,635B,无请求内存泄漏;flush perf 40ms 量级,无 Guru/assert/重启。临时 `st_test` 键已删除,未触碰 `alarms`。
+- 撤除与还原:删掉临时自测、重建（最终 bin `0x2cd990`,比带自测版小 2,592B）、重烧 COM9;15s 健康日志零 `selftest` 行,`storage_task ready` 正常,flush 40ms 级,零崩溃/断言/复位。板上固件与仓库代码一致。
+- 一次构建插曲:临时自测最初用 `esp_timer.h` 但组件未声明依赖,build 报 "esp_timer.h: No such file or directory";为保持本阶段只改两个文件,改用静态内部 RAM 的 FreeRTOS 清理任务释放 PSRAM 栈,未改 CMake 依赖（PROJECT_MEMORY #44）。
+- 已确认但未落盘的后续布局（本轮讨论结论,见架构 §7.4）：板载 storage 用 **LittleFS、3MB、起始 0xC10000**;当前 factory 保持 8M,中间留 4M 给将来扩到 12M,尾部约 960K 机动;本期不做 OTA、用串口烧录。`partitions.csv` 未改,引入 LittleFS 时单独出改动清单。
+- 当前状态:第一阶段完成;`app_alarm` 仍直接调用 NVS,待第二阶段全部改道;LittleFS 大文件/JS 脚本/静态资源分区留后续独立任务。此阶段不声称"所有 Flash 操作已收口"——app 层尚有 `app_alarm` 直接调用,IDF WiFi 组件内部 NVS 由系统管理。
 
 ---
 
@@ -674,6 +685,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 | 日期 | 变更内容 |
 |------|----------|
+| 2026-12-01 | **统一 Flash 任务第一阶段落地（`storage_task`,仅改 `app_storage.c/.h`）**：为 §6.9 第⑤项前置和 JS 零 flash 接触铺路。4KB 静态内部 RAM 栈、core 1、prio 3、8 项请求队列,`nvs_flash_init()` 移入任务;新增同步 get/set/erase（5s 超时,处理超时竞态）与异步 set（入队前复制数据）。NVS 实际读写缓冲统一内部 RAM,调用方栈/数据可在 PSRAM,读回在 Flash 操作完成后才拷回;单 blob 上限 4096B。临时 PSRAM 栈任务上板 6 项全 PASS/0 failures（调用方栈 0x3c302832,storage 栈用 1976/4096B,内部堆前后 102,635B 无泄漏）,flush 40ms 级,无崩溃/断言/复位;临时 `st_test` 键删除且未触碰 `alarms`。自测已撤、固件重建重烧还原（最终 bin 0x2cd990,零 `selftest` 日志）。首次 build 因临时 `esp_timer.h` 未声明组件依赖失败,改用 FreeRTOS 静态清理任务,未改 CMake。**本阶段不迁移 app_alarm、不引入 LittleFS/OTA、不动分区表**;文档同步：§6.2 后续待办、§6.9 三/五、§8 本条,PROJECT_MEMORY §1a/#44/内部 RAM 总账,架构头部/组件树/§5 任务表/§7.1/§7.2/§7.4（补记 LittleFS 与分区布局设计决策,均未落盘）;UI 跟踪/需求/交互规范/tools 文档经 grep 不涉,未改 |
 | 2026-12-01 | **收工自查补账（省内存①落地后逐文档回扫,并清掉 11-28 挂账的"注释/档案与实测不符"）**：①进度 §6.1③ 标题与资源占用行补 12-01 补注（"内部 RAM 不够/只剩 11~16KB"系 11-27 查证时状态,现缺口已补平）;②PROJECT_MEMORY #40 补注、512KB 账本 IRAM 代码段 ~204KB→~122KB 并注明为 11-21 口径、结论行"200KB 待腾"改为"第①项已落地 +95.1KB、余约 100KB 视语音实测决定";③按 §6.9"顺带发现"清单逐项销账:`bsp_lcd.c` 第 65/153/440~442 行三处注释按实测更正（纯注释,增量 build 通过、零报错,无二进制影响无需重烧）,§6.8 实测记录、11-27 变更记录、PROJECT_MEMORY #39 三处"DMA 缓冲在 PSRAM"半对说法补全为"旋转缓冲在 PSRAM,但 esp_lcd 发送时 SPI 驱动仍在内部 RAM 中转 22.5KB";④UI 跟踪/需求/交互规范/tools 文档经回扫确认不涉,未改。体例:历史条目保留史实,以补注方式更正 |
 | 2026-12-01 | **省内存①落地：关 7 个用不到的 LVGL 软件混合颜色格式（§6.9 五项清单第 1 项收官）**：`sdkconfig.defaults` 固化 7 个 not set + sdkconfig 同步直改 + reconfigure（保留 RGB565〔屏幕〕/ARGB8888〔透明变换中间层〕/RGB565A8〔图片旋转缩放〕/A8〔阴影〕）。map 实测 IRAM 211,200→124,672 字节（−86.5KB,比预估 62KB 多 24.5KB——格式裁剪让 gc-sections 连带回收失引用辅助代码）;上板实测（临时探针挂 flush perf 打点,量完即撤、固件已还原）：稳态内部堆 15,307→**110,443 字节**（+95.1KB,比 map 差值还多 10KB,含静态数据/对齐回收）、最大连续块 10,240→**49,152**（48KB）;flush perf 交互态 avg 40ms/max 44ms（11-28 自动翻页口径 38ms 同量级,场景不同）;零 unsupported color format 告警;9 页全翻+沙漏动画+切页动画+触摸,用户目视验收 ✓。**语音内部 RAM 缺口（65~78KB）就此补平**（余约 33KB 给 I2S DMA 缓冲与语音任务栈,引入时实测确认）。§6.9 勾销第 1 项并新增验收记录节;§6.2/§5 #11 同步;PROJECT_MEMORY 总账更新+LVGL 表第 18 条;架构文档资源约束/内存约束两处更新。纪律注在 defaults 注释:引入新素材类型时同步检查对应格式开关 |
 | 2026-11-28 | **收工自查补账（逐文档核对 11-27/11-28 两天预研与实测后的表述）**：进度 §2 串口复位表述更正、§4 显示管线缓冲位置与耗时更新、§5 第 6/11 行与 S1.7 行补状态、§6.2 补"为语音腾内部 RAM"待办与页点重绘待查项、§6.3/§6.8 加现状注;PROJECT_MEMORY 内部 RAM 总账换成实测值、512KB 账本的 .data+.bss 构成与结论按 map 校准、WiFi 任务栈 6.6K→3.5K、#2/#26 加注;架构文档资源约束、任务表注、音频输入内存约束各补一条;UI 跟踪 flush 预算补实况、变更记录加实测条目。版本引用核对一致（需求 V0.9/架构 V0.9/交互规范 V1.6）;需求文档无内存条款,未改 |
