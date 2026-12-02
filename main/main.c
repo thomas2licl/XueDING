@@ -49,15 +49,19 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "LocalLife boot (S1 skeleton)");
 
+    /* app_storage 必须是 app 层第一个创建的任务:storage_task 用 4KB 静态内部
+     * RAM 栈,app_storage_init() 阻塞等待 NVS 初始化完成才返回;它不依赖
+     * I2C/LCD/事件总线,可安全提前。#27 的 WiFi 抢内存约束复核见进度 §6.9 八。 */
+    ESP_ERROR_CHECK(app_storage_init());
+
     /* 板级层：I2C 总线 → IO 扩展 → 显示（横屏 640×172 + 局部刷新） */
     touch_i2c_master_Init();
     ESP_ERROR_CHECK(bsp_exio_init());
     ESP_ERROR_CHECK(bsp_lcd_init());
 
-    /* 平台服务层。app_net 最早期启动（2026-11-21 内存挤压终版:esp_wifi_init 的
-     * 静态池须在堆碎裂前拿走大块连续内存,见 PROJECT_MEMORY #27） */
+    /* 平台服务层。app_net 仍须在堆碎裂前抢占 esp_wifi_init 的大块连续静态
+     * 池（2026-11-21 内存挤压终版,见 PROJECT_MEMORY #27）。 */
     ESP_ERROR_CHECK(app_event_init());
-    ESP_ERROR_CHECK(app_storage_init());
     if (app_net_init() != ESP_OK) {
         ESP_LOGE(TAG, "app_net init failed, network degraded");
     }

@@ -76,6 +76,7 @@
 | 46 | 12-02 | `ALARM_TEST_MIN_AFTER` 编译期测试闹钟:宏置 1 后没有任何 TEST 日志、也不触发,只有 `alarm engine ready` 时间戳多了 1.5s | 当前 main.c 启动顺序下 `app_alarm_init()` 早于 `slow_tick_task` 创建,而 `app_clock` 首次缓存由 slow_tick 填充,init 里 `vTaskDelay` 等多久都拿到 NULL → 测试闹钟根本没添加。该机制 S2.4 归零后未再用,失效一直未暴露;要复用须改到 slow_tick 首次 tick 后添加,勿在 init 里延长等待。验证存储改道改用"init 内对空表跑一轮 add/update + 异步写,复位后看 before/enabled"的自测更可靠(进度 §6.9 六) | 进度 §6.9 六 |
 | 47 | 12-02 | 想给 NVS 加"写合并层"省 flash 寿命/省连点等待 | 复议后不必做:数据分三类后落盘频率=人工级（单 key 日写几十次;24KB 分区约 250 次写擦一轮、10 万次扇区寿命,余量千万次级）;全工程单 key,批量合并收益≈0;同步写实测 1ms 级感知不到。它是 storage_task 内部逻辑、不改 API,触发条件（日写千次级/JS 高频 save）出现时再补,勿为"可能的高频"预付复杂度 | 进度 §6.9 六末 |
 | 48 | 12-02 | NVS/Flash 地址与三方键档案无档,排查要翻 IDF 源码逆向 | 实测 dump 建档:分区地址 + 三方 registry 见本文件"存储 / NVS·Flash 数据地图";复测:esptool read_flash 0x9000 0x6000 + `tools/nvs_scan.py` | 本文件 |
+| 49 | 12-02 | `nvs_scan.py` 初版只按条目内容列键、不解析状态位图,把 `st_test` 的 Erased 物理残骸误报成"仍存在的有效键",数据地图据此错记"残留待清理" | 判断 NVS 键是否存在必须查**条目状态位图**（页偏移 32–63,每条目 2 bit 低位在前,`0b10`=Written 才有效、`0b00`=Erased 是待 GC 的物理残骸）;工具已补过滤,有效键由误报 31 回归 30 个 | 进度 §6.9 八 |
 
 ### WiFi / 内存挤压（2026-11-21 全天,9 轮战役终通）
 
@@ -160,14 +161,14 @@ LWIP_TCPIP_TASK_STACK_SIZE=2048     # 3072→2048
 | 写入者 | namespace | 实测键 | 说明 |
 |---|---|---|---|
 | `app_storage`（我们,storage_task 唯一自研写入路径） | `ll`（idx4） | `alarms` | blob **32B** 整表快照;每次写 = BLOB_IDX 1 条 + 数据 2 条 = **96B** |
-| 同上（自测残留） | `ll`（idx4） | `st_test` | blob 257B;进度 §6.9 五阶段自测遗留死条目约 11 条（≈352B）,等 NVS GC 顺路回收,下次动代码可顺手 erase |
+| 同上（已删除,仅余物理残骸） | `ll`（idx4） | `st_test` | **逻辑上早已清除**：§6.9 五自测结束即 `erase_key`;dump 中 4 条残骸（p5 e41/e51/e52/e62）状态位全为 `0b00`(Erased),物理字节待 NVS GC 回收。旧版 `nvs_scan.py` 未解析状态位图曾误报为有效键（2026-12-02 修正,见 #49） |
 | `esp_phy`（系统例外） | `phy`（idx3） | `cal_version`（u32=711） / `cal_mac`（blob 6B） / `cal_data`（blob **1904B**） | RF 校准;每次重校写一条 1904B 大头;版本字节 0x00/0x80 写一次交替一次 |
 | WiFi 闭源库（系统例外） | `nvs.net80211`（idx2） | **26 键**：19×u8（opmode/ap.sndchan/sta.chan(=6)/bssid.set/sta.scan_method/sta.sort_method/sta.minauth/sta.pmf_e/pmf_r/rrm_e/btm_e/mbo_e/ft/owe/bss_retry/trans_d/sae_h2e/sae_pk_mode/sta.pwr_reset）+ `sta.minrssi`（i8=-127）+ `sta.lis_intval`（u16=3）+ 5×blob：`sta.ssid`(36B)/`sta.pswd`(65B)/`sta.apinfo`(700B)/`sta.sae_h2e_id`(32B)/`sta.apsw`(2B) | 配置变更时写,与 alarms 共用同一 24KB 分区/GC/寿命 |
 | （仅命名空间定义条目） | `misc`（idx1） | （无数据键） | 谁创建的未查,定义条目常驻 |
 
 **RAM 地址实测（2026-12-02 启动日志）**：WiFi 驱动任务 `0x3fcd9854`（core0、prio 23、栈 3584B,内部 SRAM 区）;其余 WiFi 内存数字见上节"WiFi 内存全景"。
 
-**复测方法**：`python -m esptool --port COM9 --chip esp32s3 read_flash 0x9000 0x6000 build/nvs_dump.bin` → `python tools/nvs_scan.py build/nvs_dump.bin`。条目格式权威出处 `esp-idf/components/nvs_flash/src/nvs_types.hpp`（class Item）,已与多个已知键值互证。
+**复测方法**：`python -m esptool --port COM9 --chip esp32s3 read_flash 0x9000 0x6000 build/nvs_dump.bin` → `python tools/nvs_scan.py build/nvs_dump.bin`。条目格式权威出处 `esp-idf/components/nvs_flash/src/nvs_types.hpp`（class Item）,已与多个已知键值互证。脚本按条目状态位图只列 `Written` 有效键（Erased 物理残骸不计入）,状态编码出处 `nvs_flash/nvs_partition_tool/nvs_parser.py` + `nvs_constants.h`。
 
 ## 1a. 关键约束（勿违反,违反即返工）
 

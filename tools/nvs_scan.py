@@ -24,6 +24,18 @@ TYPE = {0x01: 'u8', 0x11: 'i8', 0x02: 'u16', 0x12: 'i16', 0x04: 'u32', 0x14: 'i3
         0x08: 'u64', 0x18: 'i64', 0x21: 'sz', 0x41: 'blob', 0x42: 'blob_data', 0x48: 'blob_idx'}
 FIXED_SIZE = {'u8': 1, 'i8': 1, 'u16': 2, 'i16': 2, 'u32': 4, 'i32': 4, 'u64': 8, 'i64': 8}
 
+# 条目状态位图：页头之后 32B，每条目 2 bit、低位在前，共 126 条。
+# 0b10=Written(有效) / 0b00=Erased / 0b11=Empty
+# 出处 esp-idf/components/nvs_flash/nvs_partition_tool/nvs_parser.py + nvs_constants.h
+
+
+def entry_states(pg):
+    st = []
+    for c in pg[32:64]:
+        for shift in (0, 2, 4, 6):
+            st.append((c >> shift) & 3)
+    return st[:126]
+
 
 def scan(path):
     f = open(path, 'rb').read()
@@ -39,10 +51,13 @@ def scan(path):
     ns_map = {}
     latest = {}
     for seq, p, pg in pages:
+        states = entry_states(pg)
         for e in range(126):
             ent = pg[64 + e * 32:96 + e * 32]
             if ent.count(0xFF) == 32:
                 continue
+            if states[e] != 0b10:
+                continue  # Empty / Erased / Invalid → 非当前有效键
             ns, dt = ent[0], ent[1]
             t = TYPE.get(dt)
             if t is None:
