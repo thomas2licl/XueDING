@@ -12,7 +12,7 @@ extern "C" {
 /* app_alarm — 闹钟引擎（S2.3 实体化）
  * 1s 周期比对 app_clock 缓存时间,命中 → LL_EV_ALARM_FIRED（载荷 int32 闹钟 id）
  * → 进入响铃状态（S2.3 屏幕/日志提醒,音频响铃 S3 接入;贪睡 S2.4 UI 接入）。
- * 闹钟存 NVS,断电/重启不丢。 */
+ * 闹钟存 NVS（经 storage_task 统一读写,app 层不直接调用 nvs_*）,断电/重启不丢。 */
 
 #define APP_ALARM_MAX      8       /* 最多闹钟条数 */
 #define APP_ALARM_RING_S   30      /* 无操作自动停铃秒数（S2.4 UI 接入停止/贪睡） */

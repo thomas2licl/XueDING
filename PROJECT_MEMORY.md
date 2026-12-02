@@ -73,6 +73,7 @@
 | 32 | 11-25 | git push/fetch 直连 github.com 443 超时 | git 不读 Windows 系统代理;push 加 `-c http.proxy=http://127.0.0.1:7897`（系统代理端口,仅本次命令生效） | 进度 §2 |
 | 44 | 12-01 | 临时自测 include `esp_timer.h`,但 `app_storage` 组件未声明 `esp_timer` 依赖 → build 报 No such file | 组件内新增头文件依赖必须同步 `REQUIRES`/`PRIV_REQUIRES`;本阶段为保持只改两个文件,改用静态 FreeRTOS 清理任务绕开该依赖 | 进度 §6.9 五 |
 | 45 | 12-01 | 带 `-c http.proxy=http://127.0.0.1:7897` push 仍失败:`schannel: failed to receive handshake, SSL/TLS connection failed`;但 `curl -x http://127.0.0.1:7897 https://github.com` 返回 200、直连超时 → 代理本身通,是 git 默认 Windows SSL 后端 schannel 与代理 TLS 隧道握手不兼容 | push 加 `-c http.sslBackend=openssl`（与 #32 的代理参数叠加）:`git -c http.sslBackend=openssl -c http.proxy=http://127.0.0.1:7897 push origin master`;不要盲目重试 schannel,先 curl 验证代理再换后端 | 进度 §2 |
+| 46 | 12-02 | `ALARM_TEST_MIN_AFTER` 编译期测试闹钟:宏置 1 后没有任何 TEST 日志、也不触发,只有 `alarm engine ready` 时间戳多了 1.5s | 当前 main.c 启动顺序下 `app_alarm_init()` 早于 `slow_tick_task` 创建,而 `app_clock` 首次缓存由 slow_tick 填充,init 里 `vTaskDelay` 等多久都拿到 NULL → 测试闹钟根本没添加。该机制 S2.4 归零后未再用,失效一直未暴露;要复用须改到 slow_tick 首次 tick 后添加,勿在 init 里延长等待。验证存储改道改用"init 内对空表跑一轮 add/update + 异步写,复位后看 before/enabled"的自测更可靠(进度 §6.9 六) | 进度 §6.9 六 |
 
 ### WiFi / 内存挤压（2026-11-21 全天,9 轮战役终通）
 
@@ -146,7 +147,7 @@ LWIP_TCPIP_TASK_STACK_SIZE=2048     # 3072→2048
 | **开机图已定稿** | `boot_logo.c` 用户实物素材（已裁装饰边）,勿改;换图方法见 AI 记忆/文件头注释 | 用户 2026-11-19 |
 | **WiFi=临时硬编码** | 当前 SSID/密码写死在 user_config.h（WIFI_TMP_*）,**只是对时临时方案**——正式配网（扫描/设置页/NVS 存储/SmartConfig 等）归 U8 天气阶段;用后即弃,勿在其上叠加正式功能 | 用户 2026-11-21 |
 | **公司电脑不留私人痕迹** | git 提交邮箱用 noreply 地址（历史已重写） | 项目惯例 |
-| **PSRAM 栈任务零 flash 驱动接触** | 工作台（栈）在 PSRAM 的任务不得调用任何会走到 flash 驱动的 API,`esp_flash_*`、`esp_partition_*`、NVS、文件系统,**读也不行**;读写设置交给内部栈任务,其缓冲也须在内部 RAM。依据是 flash 操作期间缓存关闭,PSRAM 与 flash 同不可访问。JS 方案脚本任务的硬约束。2026-11-27 实测:"别的任务写 flash"对它无害（只被暂停 ≤28ms）;自己调未测,按文档禁止。**2026-12-01 补:`app_storage` 已建 4KB 内部 RAM 栈的 `storage_task`（第一阶段 NVS）,调用方栈/数据可在 PSRAM,但交给 flash 驱动的缓冲经内部 RAM 中转,读回也在 Flash 操作完成后才拷回;`app_alarm` 改道与 LittleFS 大文件接口待完成,见进度 §6.9 五** | ESP-IDF 官方文档 External RAM·限制;进度 §6.8/§6.9 五 |
+| **PSRAM 栈任务零 flash 驱动接触** | 工作台（栈）在 PSRAM 的任务不得调用任何会走到 flash 驱动的 API,`esp_flash_*`、`esp_partition_*`、NVS、文件系统,**读也不行**;读写设置交给内部栈任务,其缓冲也须在内部 RAM。依据是 flash 操作期间缓存关闭,PSRAM 与 flash 同不可访问。JS 方案脚本任务的硬约束。2026-11-27 实测:"别的任务写 flash"对它无害（只被暂停 ≤28ms）;自己调未测,按文档禁止。**2026-12-01 补:`app_storage` 已建 4KB 内部 RAM 栈的 `storage_task`（第一阶段 NVS）,调用方栈/数据可在 PSRAM,但交给 flash 驱动的缓冲经内部 RAM 中转,读回也在 Flash 操作完成后才拷回;`app_alarm` 已于 2026-12-02 完成改道(app 层直接 `nvs_*` 调用仅剩 `app_storage.c`),LittleFS 大文件接口待完成,见进度 §6.9 五/六** | ESP-IDF 官方文档 External RAM·限制;进度 §6.8/§6.9 五/六 |
 
 ---
 
