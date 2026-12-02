@@ -166,7 +166,7 @@ LWIP_TCPIP_TASK_STACK_SIZE=2048     # 3072→2048
 | WiFi 闭源库（系统例外） | `nvs.net80211`（idx2） | **26 键**：19×u8（opmode/ap.sndchan/sta.chan(=6)/bssid.set/sta.scan_method/sta.sort_method/sta.minauth/sta.pmf_e/pmf_r/rrm_e/btm_e/mbo_e/ft/owe/bss_retry/trans_d/sae_h2e/sae_pk_mode/sta.pwr_reset）+ `sta.minrssi`（i8=-127）+ `sta.lis_intval`（u16=3）+ 5×blob：`sta.ssid`(36B)/`sta.pswd`(65B)/`sta.apinfo`(700B)/`sta.sae_h2e_id`(32B)/`sta.apsw`(2B) | 配置变更时写,与 alarms 共用同一 24KB 分区/GC/寿命 |
 | （仅命名空间定义条目） | `misc`（idx1） | （无数据键） | 谁创建的未查,定义条目常驻 |
 
-**RAM 地址实测（2026-12-02 启动日志）**：WiFi 驱动任务 `0x3fcd9854`（core0、prio 23、栈 3584B,内部 SRAM 区）;其余 WiFi 内存数字见上节"WiFi 内存全景"。
+**RAM 地址实测（2026-12-02 启动日志）**：WiFi 驱动任务 TCB 地址启动顺序调整前后实测 `0x3fcd9854` / `0x3fcd985c`（core0、prio 23、栈 3584B,内部 SRAM 区）——**该地址随内部堆分配顺序浮动,非固定值,以当日启动日志为准,勿作绝对地址比对**;其余 WiFi 内存数字见上节"WiFi 内存全景"。
 
 **复测方法**：`python -m esptool --port COM9 --chip esp32s3 read_flash 0x9000 0x6000 build/nvs_dump.bin` → `python tools/nvs_scan.py build/nvs_dump.bin`。条目格式权威出处 `esp-idf/components/nvs_flash/src/nvs_types.hpp`（class Item）,已与多个已知键值互证。脚本按条目状态位图只列 `Written` 有效键（Erased 物理残骸不计入）,状态编码出处 `nvs_flash/nvs_partition_tool/nvs_parser.py` + `nvs_constants.h`。
 
