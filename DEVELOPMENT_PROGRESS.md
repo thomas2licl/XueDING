@@ -288,7 +288,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 - [ ] JS 引擎 spike（栈实验通过才做——①②③ 已通过,可以开工）：首选试官方组件 `makgordon/esp-mquickjs`（组件注册表现成,ESP32-S3 支持）;对照 QuickJS-NG（async/await 对 AI 生成友好,esp-mquickjs 功能子集待确认）;量基准/TLS 缓冲落点/GC 停顿
 - [ ] （不依赖板子）JS 卡片 API 契约文档：卡片 schema + native API 表 + net.fetch 护栏（max_bytes/timeout/限流）+ 凭证 NVS 按名引用 + 沙箱规则（零 flash 接触,NVS/文件经 `storage_task`,第一阶段已建,见 §6.9 五）+ 渲染分级
 - [ ] **XIP from PSRAM 验证**（前置的栈实验 ①②③ 已通过）：开 `CONFIG_SPIRAM_XIP_FROM_PSRAM` 后,PSRAM 栈任务能否安全调用 flash 驱动（文档称写 flash 期间不关缓存）;量 PSRAM 多占多少、开机变慢多少。依据与风险见 §6.8
-- [ ] **为语音腾内部 RAM**:五项做法与估算见 §6.9"三、下一步";**第①项关颜色格式已落地 ✅ 2026-12-01——稳态余量 110,443 字节/最大连续块 48KB,语音缺口（65~78KB）已补平,验收记录 §6.9 四**;**第④项任务栈搬 PSRAM 第一步已落地 ✅ 2026-12-02——slow_tick/motion/pwr_key 共 8KB 搬入,稳态余量 113,907 字节/最大连续块 49,152,LVGL 主任务与 swdraw 16KB 未搬,验收记录 §6.9 九**;②③与④余量视语音引入时实测占用再决定是否继续;每项改完上板对比余量、刷新和显示
+- [ ] **为语音腾内部 RAM**:五项做法与估算见 §6.9"三、下一步";**第①项关颜色格式已落地 ✅ 2026-12-01——稳态余量 110,443 字节/最大连续块 48KB,语音缺口（65~78KB）已补平,验收记录 §6.9 四**;**第④项任务栈搬 PSRAM 第一步已落地 ✅ 2026-12-02——slow_tick/motion/pwr_key 共 8KB 搬入,稳态余量 113,907 字节/最大连续块 49,152,LVGL 主任务与 swdraw 16KB 未搬,验收记录 §6.9 九**;②③与④余量视语音引入时实测占用再决定是否继续;每项改完上板对比余量、刷新和显示;**下一步:搬 LVGL 主任务+swdraw（→~130KB）,同次烧录顺带堆布局探针定连续块策略,讨论备忘 §6.9 十**
 - [x] **统一 Flash 任务后续（改道部分）**：`storage_task` 第一阶段已建并上板验收（§6.9 五）;`app_alarm` 等 app 层 NVS 读写已于 2026-12-02 全部改道该任务并上板验证（§6.9 六）
 - [ ] **统一 Flash 任务后续（剩余）**：单独引入 LittleFS 大文件分块接口（JS 脚本/静态资源）;~~可选零风险合并层"同值跳过 + 同键合并"~~ **合并层暂缓（2026-12-02 复议,见 §6.9 六末）：三动机已灭,触发条件=真实高频写入出现时再补（内部逻辑,调用方零配合）**
 
@@ -680,6 +680,14 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - 构建插曲:首版 `bsp_task.h` 只 include `task.h`,在 main.c 里先于 `FreeRTOS.h` 被引入 → 编译报错;头文件改为自给自足（PROJECT_MEMORY #50）。
 - 还原:撤探针后 bin `0x2cdec0`（较搬前干净版 `0x2cdd80` +320B = helper 代码+日志字符串+3 个静态 TCB）,重烧 COM9,开机日志零 `probe` 行（随后同日闹钟通知修复合并烧录,板上最终 bin `0x2cdf70`,见 §8）。**余下可搬**:LVGL 主任务 8KB（`bsp_lcd.c` `xTaskCreatePinnedToCore` 一处改 helper）→ 上板看 flush perf;swdraw 8KB（LVGL osal `lv_freertos.c` 的 `xTaskCreate`,需 vendor 补丁带 LocalLife 注释）;IDF 系统任务（sys_evt/esp_timer/Tmr Svc/ipc×2/IDLE×2 共约 13.3KB）由 `xTaskCreate` 动态创建,栈永远内部 RAM,不可搬。
 
+**十、下一步搬栈的内存预算与连续块讨论备忘（2026-12-02 晚,纯讨论,无代码改动）**
+
+- 预算:LVGL 主任务 8K + swdraw 8K 搬入后,同口径稳态内部空闲约 113,907+16,384 ≈ **130KB**（连续块只增不减,以搬后实测为准;实际还会多几百字节的块对齐）。语音引入粗算:ESP-SR 65~78K + I2S DMA 缓冲 6~12K（只能内部）+ 语音/TTS 任务栈 16~32K（模型若经 `esp_partition` 加载则栈须留内部）≈ 90~120K——130KB 够用不宽裕,余 ~10~40K。**130KB 不是天花板**:本节"一"可省项里 LVGL 内存池搬 PSRAM（~56~62KB）、沙漏画布 32KB、屏幕 SPI 中转 22.5KB 均未动,真要再腾理论上可到 240KB 级。
+- 两个搬法的代价:LVGL 主任务（`bsp_lcd.c` 一处改 helper）——渲染热路径的栈落 PSRAM,**flush perf 须上板实测**（通用负载实测慢 1%,渲染路径未测）,且从此 LVGL 任务不得碰 flash 驱动（当前满足:NVS 已全改道 storage_task,字体/开机图为 CPU 直读映射地址;今后 UI 代码须守此条）;swdraw 需改 vendor `lv_freertos.c` 的 `xTaskCreate`（带 LocalLife 注释）,或关绘制线程省 8K 但失并行渲染（不建议）。
+- **最大连续块的机制**:空闲块释放时由 TLSF 堆自动合并（三小任务那轮 43K→48K 即此）,问题是永久占用块夹在中间把空闲区切碎——当前空闲 114K 里整块只有 48K,其余 ~65K 是散落小洞（WiFi 连接过程/`net_init` 栈 4K 自删/`main` 退出 3.5K 等临时块释放留下）。按启动时序推测,搬走 LVGL/swdraw 栈腾出的 16K 洞夹在显示驱动与事件总线之间,**不与尾部 48K 相邻——总量 +16K 但最大块未必变大**。
+- 让连续块变大的三档手段:①**先看布局**——临时探针 `heap_caps_print_heap_info(MALLOC_CAP_INTERNAL)` 打印各空闲块地址+大小,一眼看出谁隔开了谁,不猜;②**顺序设计**（#27 的延伸）——永久大块先分配挤前部、临时块后分配落尾部,释放后在尾部合并成整块（如 `net_init` 4K 临时栈改静态或更晚创建）,零风险、收益几 K~十几 K 看布局;③**预留占位**——启动早期（WiFi init 前）从内部堆 `malloc` 攥住一大块,各模块初始化完再释放,ESP-SR 上场即有整块;最有效也最 hacky,闭源 ESP-SR 不能指定堆,这是唯一能给它留整块的办法。
+- **明日（2026-12-03）计划**:搬 LVGL 主任务栈 → 上板看 flush perf;**同一次烧录顺带打堆布局探针**,拿真实地址再决定是否动启动顺序或上占位;swdraw 最后。
+
 ---
 
 ## 7. 开发规范
@@ -720,6 +728,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 | 日期 | 变更内容 |
 |------|----------|
+| 2026-12-02 | **内存后续讨论备忘入档（§6.9 十,纯文档无代码）**:搬 LVGL 主任务+swdraw 后稳态内部空闲约 130KB 的预算、语音占用粗算（90~120K,够用不宽裕）、最大连续块被永久块切碎的机制（当前 114K 空闲整块仅 48K,搬走两栈的洞不相邻）、三档手段（布局探针/顺序设计/预留占位）;明日计划=搬 LVGL 栈+同次打堆布局探针。§6.2 待办补指向 |
 | 2026-12-02 | **闹钟列表变更通知修复（用户报:增删闹钟后时钟卡"🔔 下一条闹钟"要等一会才更新）**：根因为既有设计——时钟卡（`ui_home_cards.c` `card_clock_refresh`）与主页 v1（`app_ui.c` home_timer）为省重绘按"分钟跳变才重算闹钟行",而 `app_alarm` 增删改不发任何通知,回主页卡片又不重建 → 最长滞后到下一分钟（0~59s 随机,恰跨分钟则"立即"）;与同日搬栈无关。**修法（用户定:用优雅方式）**:事件表补 `LL_EV_ALARM_CHANGED`（无载荷）,`app_alarm` add/remove/update 与 fire 单次自删处广播;`app_ui` 新增 `on_alarm_changed` 回调**只置脏标志**（v2 经 `home_cards_set_alarm_dirty()`,v1 复位文件级 `s_v1_last_min`）,真正重读仍在各自 1s timer（LVGL 任务锁内）做——不持锁不碰 LVGL,规避 sys_evt 栈余量 660B 与锁不可重入（#36）;时钟卡 refresh 见脏即复位 `c_last_min`,≤1s 更新。备选"seq 轮询"被否:事件让 app_alarm 契约完整,将来语音/提醒改闹钟任何订阅者受益。上板（COM9）:用户 6 次增删,日志 6 条 `alarm list changed` 与 `ui_alarms` 增删行同时间戳,用户目视回主页 ≤1s 更新 ✓,零 Guru/assert;板上闹钟已清空。bin `0x2cdf70`。PROJECT_MEMORY 新增 #51;架构 §4 事件表/UI 跟踪 §6 同步。顺带发现并改正 `app_event.h`"在调用者上下文同步分发"注释（实现为 esp_event_post 异步投递到 sys_evt 任务） |
 | 2026-12-02 | **任务栈搬 PSRAM 第一步落地（省内存第④项,§6.9 九）**：新建公共 helper `components/bsp_common/bsp_task.c/.h`——栈 `heap_caps_malloc(MALLOC_CAP_SPIRAM)`、TCB 静态内部 RAM、`xTaskCreateStatic` 不钉核、PSRAM 失败回退内部栈不 abort,头注释写死零 flash 红线;`main.c` slow_tick 3K / `app_motion.c` motion 3K / `app_power.c` pwr_key 2K 三处改走 helper,app_motion/app_power CMake 加 bsp_common 依赖。上板（临时探针挂 slow_tick 前 10 拍,量完即撤）:稳态内部堆 105,671→**113,907**（+8,236B）、最大连续块 43,008→49,152、PSRAM −8,204;三行 `stack in PSRAM @0x3c30…`;flush perf 39~40ms 同级;用户验收翻转/时钟 ✓。顺带校准 storage_task 净开销≈4.8KB（12-01 110,443 − 今日基线 105,671）,§6.9 五挂账销账。构建插曲:头文件须自给自足先 include FreeRTOS.h（PROJECT_MEMORY #50）。探针已撤、还原 bin `0x2cdec0`（随后与闹钟修复合并烧录为 `0x2cdf70`）。余 LVGL 主任务 8K/swdraw 8K 未搬;IDF 系统任务 ~13.3KB 不可搬。文档同步:进度 §6.2/§6.9 三/九/本节,PROJECT_MEMORY 总账/#38/#50/§1a,架构头部/组件树/§4/§5 任务表/11-28 注;另更正架构 §5 任务表 slow_tick/motion 核列"1/0"→"任一核（不钉核）"——实现为 `xTaskCreate`/`xTaskCreateStatic` 不钉核,11-21 合并时起的文档偏差,纯更正不升版本。**收工自查（逐文档）**:进度 §6.8"现有任务栈全部在内部 RAM/没有 xTaskCreateStatic"现状句按实补注、§5 #11 与 §6.1③ 补第④项余量、§6.9 可省项表任务栈行标落地;架构 §5 `ui_task` 优先级 4→2（实现值）、`alarm_tick`/`batt_task` 两行设计稿残留加删除线并入 slow_tick;代码注释"淡入 150ms"→"滑动切换 160ms"两处（`app_ui.c`/`ui_home_cards.h`,11-23 文档对齐时漏改）、`ui_home_cards.h`/`app_alarm.h` 头注释补新路径——代码改动均纯注释,bin 不变 |
 | 2026-12-02 | **app_storage 启动顺序提前 + NVS 工具状态位修正（§6.9 八）**：`main.c` 把 `app_storage_init()` 提到 `app_main` 最前,`storage_task` 成为 app 层首个任务（上板 @1244ms,早于 LVGL @1873ms / app_net @1963ms）;#27 复核通过（heap 120211→96679,无 0x101,WiFi/phy/闹钟/flush 全正常）。`tools/nvs_scan.py` 补条目状态位图过滤,修正 `st_test` 误报——实测该键早在 §6.9 五自测结束时已 erase、4 条残骸状态位 `0b00`(Erased),逻辑清除完成、物理残骸待 GC;有效键回归 30 个,重读 dump 三方数据完好。零临时代码、bin `0x2cdd80`;文档同步 PROJECT_MEMORY #49/数据地图、架构 §5、进度 §6.9 七补注与本节 |
