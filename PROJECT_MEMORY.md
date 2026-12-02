@@ -75,6 +75,7 @@
 | 45 | 12-01 | 带 `-c http.proxy=http://127.0.0.1:7897` push 仍失败:`schannel: failed to receive handshake, SSL/TLS connection failed`;但 `curl -x http://127.0.0.1:7897 https://github.com` 返回 200、直连超时 → 代理本身通,是 git 默认 Windows SSL 后端 schannel 与代理 TLS 隧道握手不兼容 | push 加 `-c http.sslBackend=openssl`（与 #32 的代理参数叠加）:`git -c http.sslBackend=openssl -c http.proxy=http://127.0.0.1:7897 push origin master`;不要盲目重试 schannel,先 curl 验证代理再换后端 | 进度 §2 |
 | 46 | 12-02 | `ALARM_TEST_MIN_AFTER` 编译期测试闹钟:宏置 1 后没有任何 TEST 日志、也不触发,只有 `alarm engine ready` 时间戳多了 1.5s | 当前 main.c 启动顺序下 `app_alarm_init()` 早于 `slow_tick_task` 创建,而 `app_clock` 首次缓存由 slow_tick 填充,init 里 `vTaskDelay` 等多久都拿到 NULL → 测试闹钟根本没添加。该机制 S2.4 归零后未再用,失效一直未暴露;要复用须改到 slow_tick 首次 tick 后添加,勿在 init 里延长等待。验证存储改道改用"init 内对空表跑一轮 add/update + 异步写,复位后看 before/enabled"的自测更可靠(进度 §6.9 六) | 进度 §6.9 六 |
 | 47 | 12-02 | 想给 NVS 加"写合并层"省 flash 寿命/省连点等待 | 复议后不必做:数据分三类后落盘频率=人工级（单 key 日写几十次;24KB 分区约 250 次写擦一轮、10 万次扇区寿命,余量千万次级）;全工程单 key,批量合并收益≈0;同步写实测 1ms 级感知不到。它是 storage_task 内部逻辑、不改 API,触发条件（日写千次级/JS 高频 save）出现时再补,勿为"可能的高频"预付复杂度 | 进度 §6.9 六末 |
+| 48 | 12-02 | NVS/Flash 地址与三方键档案无档,排查要翻 IDF 源码逆向 | 实测 dump 建档:分区地址 + 三方 registry 见本文件"存储 / NVS·Flash 数据地图";复测:esptool read_flash 0x9000 0x6000 + `tools/nvs_scan.py` | 本文件 |
 
 ### WiFi / 内存挤压（2026-11-21 全天,9 轮战役终通）
 
@@ -140,6 +141,33 @@ LWIP_TCPIP_TASK_STACK_SIZE=2048     # 3072→2048
 **未砍候选项（2026-11-23 记）**：`CONFIG_LWIP_IPV6=y` 仍开着——用户决定**先不动，后面真不够内存时再关**（对时/和风走 IPv4，关掉不影响功能；能省多少未实测）。
 
 ---
+
+### 存储 / NVS·Flash 数据地图（2026-12-02 dump 实测,排查存储问题直接查这里）
+
+**Flash 分区布局**（`partitions.csv` 经 gen_esp32part 反解析,即板上实况）：
+
+| 分区 | 地址 | 大小 | 说明 |
+|---|---|---|---|
+| 分区表 | 0x8000 | 4KB | 本表本身 |
+| nvs | 0x9000 | 24KB（0x6000,6 页×4KB） | **三方共用**（见下表）;约 250 次写 GC 才擦一轮 |
+| phy_init | 0xF000 | 4KB | 出厂 PHY 初始化参数,`esp_partition_read` 只读,**非 NVS** |
+| factory | 0x10000 | 8MB（尾 0x810000） | 固件 + EMBED 资源 |
+| （预留） | 0x810000~0xC10000 | 4MB | 未来 factory 扩 12MB 仍不动 storage 的余量 |
+| （规划） | 0xC10000 | 3MB | 未来 storage LittleFS（未落盘）;尾部约 960KB 富余 |
+
+**nvs 分区三方 registry**（dump 实测;NVS 为日志式追加,同键新旧条目共存,下表为最新条目）：
+
+| 写入者 | namespace | 实测键 | 说明 |
+|---|---|---|---|
+| `app_storage`（我们,storage_task 唯一自研写入路径） | `ll`（idx4） | `alarms` | blob **32B** 整表快照;每次写 = BLOB_IDX 1 条 + 数据 2 条 = **96B** |
+| 同上（自测残留） | `ll`（idx4） | `st_test` | blob 257B;进度 §6.9 五阶段自测遗留死条目约 11 条（≈352B）,等 NVS GC 顺路回收,下次动代码可顺手 erase |
+| `esp_phy`（系统例外） | `phy`（idx3） | `cal_version`（u32=711） / `cal_mac`（blob 6B） / `cal_data`（blob **1904B**） | RF 校准;每次重校写一条 1904B 大头;版本字节 0x00/0x80 写一次交替一次 |
+| WiFi 闭源库（系统例外） | `nvs.net80211`（idx2） | **26 键**：19×u8（opmode/ap.sndchan/sta.chan(=6)/bssid.set/sta.scan_method/sta.sort_method/sta.minauth/sta.pmf_e/pmf_r/rrm_e/btm_e/mbo_e/ft/owe/bss_retry/trans_d/sae_h2e/sae_pk_mode/sta.pwr_reset）+ `sta.minrssi`（i8=-127）+ `sta.lis_intval`（u16=3）+ 5×blob：`sta.ssid`(36B)/`sta.pswd`(65B)/`sta.apinfo`(700B)/`sta.sae_h2e_id`(32B)/`sta.apsw`(2B) | 配置变更时写,与 alarms 共用同一 24KB 分区/GC/寿命 |
+| （仅命名空间定义条目） | `misc`（idx1） | （无数据键） | 谁创建的未查,定义条目常驻 |
+
+**RAM 地址实测（2026-12-02 启动日志）**：WiFi 驱动任务 `0x3fcd9854`（core0、prio 23、栈 3584B,内部 SRAM 区）;其余 WiFi 内存数字见上节"WiFi 内存全景"。
+
+**复测方法**：`python -m esptool --port COM9 --chip esp32s3 read_flash 0x9000 0x6000 build/nvs_dump.bin` → `python tools/nvs_scan.py build/nvs_dump.bin`。条目格式权威出处 `esp-idf/components/nvs_flash/src/nvs_types.hpp`（class Item）,已与多个已知键值互证。
 
 ## 1a. 关键约束（勿违反,违反即返工）
 
