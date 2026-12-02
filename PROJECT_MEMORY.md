@@ -74,6 +74,7 @@
 | 44 | 12-01 | 临时自测 include `esp_timer.h`,但 `app_storage` 组件未声明 `esp_timer` 依赖 → build 报 No such file | 组件内新增头文件依赖必须同步 `REQUIRES`/`PRIV_REQUIRES`;本阶段为保持只改两个文件,改用静态 FreeRTOS 清理任务绕开该依赖 | 进度 §6.9 五 |
 | 45 | 12-01 | 带 `-c http.proxy=http://127.0.0.1:7897` push 仍失败:`schannel: failed to receive handshake, SSL/TLS connection failed`;但 `curl -x http://127.0.0.1:7897 https://github.com` 返回 200、直连超时 → 代理本身通,是 git 默认 Windows SSL 后端 schannel 与代理 TLS 隧道握手不兼容 | push 加 `-c http.sslBackend=openssl`（与 #32 的代理参数叠加）:`git -c http.sslBackend=openssl -c http.proxy=http://127.0.0.1:7897 push origin master`;不要盲目重试 schannel,先 curl 验证代理再换后端 | 进度 §2 |
 | 46 | 12-02 | `ALARM_TEST_MIN_AFTER` 编译期测试闹钟:宏置 1 后没有任何 TEST 日志、也不触发,只有 `alarm engine ready` 时间戳多了 1.5s | 当前 main.c 启动顺序下 `app_alarm_init()` 早于 `slow_tick_task` 创建,而 `app_clock` 首次缓存由 slow_tick 填充,init 里 `vTaskDelay` 等多久都拿到 NULL → 测试闹钟根本没添加。该机制 S2.4 归零后未再用,失效一直未暴露;要复用须改到 slow_tick 首次 tick 后添加,勿在 init 里延长等待。验证存储改道改用"init 内对空表跑一轮 add/update + 异步写,复位后看 before/enabled"的自测更可靠(进度 §6.9 六) | 进度 §6.9 六 |
+| 47 | 12-02 | 想给 NVS 加"写合并层"省 flash 寿命/省连点等待 | 复议后不必做:数据分三类后落盘频率=人工级（单 key 日写几十次;24KB 分区约 250 次写擦一轮、10 万次扇区寿命,余量千万次级）;全工程单 key,批量合并收益≈0;同步写实测 1ms 级感知不到。它是 storage_task 内部逻辑、不改 API,触发条件（日写千次级/JS 高频 save）出现时再补,勿为"可能的高频"预付复杂度 | 进度 §6.9 六末 |
 
 ### WiFi / 内存挤压（2026-11-21 全天,9 轮战役终通）
 
@@ -101,6 +102,7 @@
 - **内部 RAM 总账（2026-11-28 按阶段实测,明细与原始日志见进度 §6.9）**：`app_main` 开始时堆 98,403 字节（链接口径 116KB,系统任务启动已占约 22K）。稳态去向（WiFi 已初始化、未连接）:屏幕 SPI 中转块 22.0K + WiFi 驱动 23.5K + LVGL 两个任务栈 16.4K + lwIP/时钟闹钟初始化等 4.4K + 事件总线 3.8K + slow_tick 与 motion 各 3.4K + 显示触摸 I2C 驱动 3.5K + 按键任务和 ADC 2.5K + NVS 2.1K,空闲 14.9K,**最大连续块只有 10.2K**。（原 2026-11-23 估算"116KB ≈ LVGL 任务栈~6K + DMA 保留池 16K + … + 剩余 ~11.4K"作废）**2026-12-01 更新:关 7 个用不到的 LVGL 颜色格式后（进度 §6.9 四）,稳态空闲 15.3K→110.4K、最大连续块 10.2K→48K——语音内部 RAM 缺口就此补平,余约 33KB 给 I2S DMA 缓冲与语音任务栈**。**2026-12-01 晚补:统一 Flash 任务 `storage_task`（4KB 内部栈 + 队列/同步对象）已落地,临时自测读到内部空闲 102,635B;该读数处于开机 WiFi 重试阶段,不能直接与 110.4KB 稳态基线相减,精确净开销待同口径复测（进度 §6.9 五）**
 - iPhone 热点须开"最大兼容性"（=2.4GHz,ESP32 不支持 5GHz）
 - 对完时可 `esp_wifi_stop()+deinit()` 回收 27.4KB,需要时重新 init（~2s 重连）——符合需求 §9 联网降频
+- **WiFi/PHY 组件内部 NVS 为系统例外（2026-12-02 只读审计）**：闭源 WiFi 库与 esp_phy 硬编码默认分区 "nvs"（与 `ll/alarms` 共用 24KB/6 页/GC/擦写寿命）,不可改道 app_storage、不可换分区;可关（`ESP_WIFI_NVS_ENABLED`/`ESP_PHY_CALIBRATION_AND_DATA_STORAGE`=n,代价每次开机全量 RF 校准）,暂不做。WiFi 任务栈与硬件收发静态池必须内部 SRAM（关 cache 窗口须继续跑）;动态 buffer/lwIP pbuf 自动优先 PSRAM（TRY_ALLOCATE_WIFI_LWIP=y）。任务间数据交互四条契约见架构 §5 2026-12-02 注
 
 **ESP32-S3 内部 SRAM 512KB 完整账本**（map 文件+heap_init 实测,2026-11-21）：
 

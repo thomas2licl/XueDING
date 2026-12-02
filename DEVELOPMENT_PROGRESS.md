@@ -290,7 +290,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 - [ ] **XIP from PSRAM 验证**（前置的栈实验 ①②③ 已通过）：开 `CONFIG_SPIRAM_XIP_FROM_PSRAM` 后,PSRAM 栈任务能否安全调用 flash 驱动（文档称写 flash 期间不关缓存）;量 PSRAM 多占多少、开机变慢多少。依据与风险见 §6.8
 - [ ] **为语音腾内部 RAM**:五项做法与估算见 §6.9"三、下一步";**第①项关颜色格式已落地 ✅ 2026-12-01——稳态余量 110,443 字节/最大连续块 48KB,语音缺口（65~78KB）已补平,验收记录 §6.9 四**;②~④视语音引入时实测占用再决定是否继续;每项改完上板对比余量、刷新和显示
 - [x] **统一 Flash 任务后续（改道部分）**：`storage_task` 第一阶段已建并上板验收（§6.9 五）;`app_alarm` 等 app 层 NVS 读写已于 2026-12-02 全部改道该任务并上板验证（§6.9 六）
-- [ ] **统一 Flash 任务后续（剩余）**：单独引入 LittleFS 大文件分块接口（JS 脚本/静态资源）;可选零风险合并层"同值跳过 + 同键合并"（§6.9 六末）
+- [ ] **统一 Flash 任务后续（剩余）**：单独引入 LittleFS 大文件分块接口（JS 脚本/静态资源）;~~可选零风险合并层"同值跳过 + 同键合并"~~ **合并层暂缓（2026-12-02 复议,见 §6.9 六末）：三动机已灭,触发条件=真实高频写入出现时再补（内部逻辑,调用方零配合）**
 
 ### 6.7 旋转振荡 bug 档案（2026-11-14,记录在案暂不修）
 
@@ -654,7 +654,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - 上板验证（COM9,临时自测,量完即撤）:`ALARM_TEST_MIN_AFTER` 机制已失效（见 PROJECT_MEMORY #46）,改用 init 内自测——空表时跑 `add`→`update`（同步写）,每次启动再提交一次与 `fire()` 同路径的异步写。复位后判据全中:`ST: async submitted ... before=1`（证明上一轮同步写已落盘、load 读回正确）、`app_storage: async nvs write done: ll/alarms (32 B)`（异步写真实落盘）、`alarm engine ready (1 enabled)`,无 `save alarms failed`、无 Guru/assert/重启。
 - 撤除与还原:删掉自测块、重建（bin 回到 `0x2cdd80`,与第一阶段后仅差改道本身的 496B）、重烧 COM9;复位启动日志零 `ST:` 行,`storage_task ready` + `alarm engine ready (1 enabled)` 正常。板上固件与仓库代码一致。
 - 自测残留:NVS 里留有一条 **07:15 每日闹钟**,由用户在闹钟页删除——顺带完成真实 UI 的 `remove` 同步写验证。
-- 合并层讨论结论（本轮设计决策,未落代码）:数据按"丢失代价"分三类——丢了无所谓（播放进度/当前页）只放 RAM 永不落盘;丢了要重设（闹钟/设置/配网）落 NVS,手动操作才写;丢了会心疼（存档/累计计数）RAM 跑 + 事件触发落盘。**JS 侧不提供 localStorage 式自动落盘,只给显式保存接口**。按此分类"秒级写 flash"场景本就不该存在,故静默窗口/写回缓存这层不做;后续只做零风险的"同值跳过 + 同键合并"（均在 storage_task 内部,不动同步语义,不引入掉电窗口）,多 key 共享一次 commit 推后。
+- 合并层讨论结论（本轮设计决策,未落代码）:数据按"丢失代价"分三类——丢了无所谓（播放进度/当前页）只放 RAM 永不落盘;丢了要重设（闹钟/设置/配网）落 NVS,手动操作才写;丢了会心疼（存档/累计计数）RAM 跑 + 事件触发落盘。**JS 侧不提供 localStorage 式自动落盘,只给显式保存接口**。按此分类"秒级写 flash"场景本就不该存在,故静默窗口/写回缓存这层不做;后续只做零风险的"同值跳过 + 同键合并"（均在 storage_task 内部,不动同步语义,不引入掉电窗口）,多 key 共享一次 commit 推后。**2026-12-02 复议后"同值跳过 + 同键合并"也暂缓（用户决策）**：①寿命动机不存在——单 key 日写几十次,24KB 分区约 250 次写才擦一轮、10 万次扇区寿命,余量以千万次计;②批量 commit 动机不存在——全工程仅 `ll/alarms` 一个 key,合并后往往只剩一条;③同步写实测 1ms 级,连点白等低于感知阈值。触发条件：某 key 日写入达千次级,或 JS 显式 save() 被高频调用;届时再补——该层属 storage_task 消费队列的内部逻辑、不改 API、调用方零配合,无返工成本。
 
 ---
 
@@ -696,6 +696,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 | 日期 | 变更内容 |
 |------|----------|
+| 2026-12-02 | **文档同步（WiFi 审计结论落档,纯文档无代码改动）**：①架构 §5 任务模型新增 2026-12-02 注——WiFi/PHY 组件内部 NVS 为系统例外（闭源硬编码默认分区 "nvs" 与 `ll/alarms` 共用 24KB 分区,不可改道/不可换分区,可关但代价开机全量校准暂不做）;WiFi 内存三层归属（栈与硬件静态池必须内部 SRAM;动态 RX/lwIP pbuf/内部队列自动优先 PSRAM;PSRAM 到硬件恒有一次拷贝）;任务间数据交互四条契约（传值不传 PSRAM 指针/事件载荷 ≤16KB/PSRAM 大数据入队前拷内部 RAM/回调轻转发 + PSRAM 栈任务零 flash API）;②架构 §7.4 补系统例外一句;③进度 §6.2 待办与 §6.9 六末——合并层"同值跳过 + 同键合并"复议后暂缓,三动机已灭（寿命余量千万次/单 key 无批量收益/同步写 1ms 级）,降级为条件触发备选;④PROJECT_MEMORY #47 与 WiFi 内存全景补记。现有 app 层代码经审计全部满足四条契约,零代码改动;无需构建烧录 |
 | 2026-12-02 | **统一 Flash 任务第二阶段：app_alarm NVS 改道完成并上板验证（§6.9 六）**：只改 `app_alarm.c/.h` + `CMakeLists.txt`——不再 include `nvs.h`，load/save 全部改走 `app_storage_nvs_*`；`fire()` 单次自删走异步（1s tick 不阻塞），UI 增删改走同步（返回即落盘），两者均为整份数组快照由 storage_task 串行落盘。静态验收：全工程直接 `nvs_*` 调用仅剩 `app_storage.c`，`main` 零匹配，app 层唯一 Flash 写入者收口。上板用 init 内临时自测（空表跑 add/update 同步写 + 每次启动一次与 fire 同路径的异步写），复位判据全中：`before=1`、`async nvs write done: ll/alarms (32 B)`、`alarm engine ready (1 enabled)`；自测已撤、bin 回 `0x2cdd80`、重烧后零 `ST:` 残留。**发现并记录 `ALARM_TEST_MIN_AFTER` 测试机制已失效**（init 早于 slow_tick，app_clock 无缓存，PROJECT_MEMORY #46，注释已补）。自测残留一条 07:15 每日闹钟，由用户 UI 删除以验证真实 remove 路径。另：合并层设计定调——数据按丢失代价分三类、默认 RAM、JS 只给显式保存接口；静默窗口不做，后续仅做零风险"同值跳过 + 同键合并" |
 | 2026-12-01 | **收工二次自查补账（第一阶段落地后全仓回扫）**：架构 §7 总原则"可再生的媒体资源放 SD/Flash FAT"与 §13 开放问题⑦"factory 12M 后剩余 ~3.9M 是否立即建 FAT 分区 / 先保留不用,S6 再定"两处旧字样,与 12-01 已拍板的 LittleFS 决策冲突——前者改为"SD（FAT）或板载 storage（LittleFS）"并加决策补注,⑦ 划掉旧问题、改为已拍板状态指向 §7.4。其余文档（进度 §6.2/§6.9 五/§8、PROJECT_MEMORY §1a/#44/总账、架构头部/组件树/§5/§7.1/§7.2/§7.4）经回扫均已同步,需求/UI 跟踪/交互规范/tools README 不涉。纯文档补注,无二进制影响,无需构建烧录。另:push 首试 schannel 握手失败,换 `http.sslBackend=openssl` 后成功,入 PROJECT_MEMORY #45 |
 | 2026-12-01 | **统一 Flash 任务第一阶段落地（`storage_task`,仅改 `app_storage.c/.h`）**：为 §6.9 第⑤项前置和 JS 零 flash 接触铺路。4KB 静态内部 RAM 栈、core 1、prio 3、8 项请求队列,`nvs_flash_init()` 移入任务;新增同步 get/set/erase（5s 超时,处理超时竞态）与异步 set（入队前复制数据）。NVS 实际读写缓冲统一内部 RAM,调用方栈/数据可在 PSRAM,读回在 Flash 操作完成后才拷回;单 blob 上限 4096B。临时 PSRAM 栈任务上板 6 项全 PASS/0 failures（调用方栈 0x3c302832,storage 栈用 1976/4096B,内部堆前后 102,635B 无泄漏）,flush 40ms 级,无崩溃/断言/复位;临时 `st_test` 键删除且未触碰 `alarms`。自测已撤、固件重建重烧还原（最终 bin 0x2cd990,零 `selftest` 日志）。首次 build 因临时 `esp_timer.h` 未声明组件依赖失败,改用 FreeRTOS 静态清理任务,未改 CMake。**本阶段不迁移 app_alarm、不引入 LittleFS/OTA、不动分区表**;文档同步：§6.2 后续待办、§6.9 三/五、§8 本条,PROJECT_MEMORY §1a/#44/内部 RAM 总账,架构头部/组件树/§5 任务表/§7.1/§7.2/§7.4（补记 LittleFS 与分区布局设计决策,均未落盘）;UI 跟踪/需求/交互规范/tools 文档经 grep 不涉,未改 |
