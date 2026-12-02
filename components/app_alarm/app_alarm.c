@@ -1,6 +1,8 @@
 /* app_alarm — 闹钟引擎（S2.3）
  * 触发判定：1s 周期读 app_clock 缓存,时/分匹配且与上次触发分钟不同（去重）
  * → LL_EV_ALARM_FIRED（载荷 id）→ 响铃状态（30s 无操作自动停）。
+ * 列表变更（增删改/单次触发自删）→ LL_EV_ALARM_CHANGED（无载荷）,UI 据此重读——
+ * 时钟卡的下一条闹钟只在分钟跳变时重算,没有这个通知增删后最长滞后 59s（2026-12-02）。
  * 存储：NVS namespace "ll" 键 "alarms",整个数组一个 blob,
  * 经 app_storage/storage_task 统一读写,app 层不直接触碰 nvs_*。 */
 
@@ -51,6 +53,12 @@ static void save_nvs(bool async)
     }
 }
 
+/* 列表变了就广播（无载荷,订阅者各自重读）;同步/异步落盘结果不影响通知 */
+static void notify_changed(void)
+{
+    app_event_post(LL_EV_ALARM_CHANGED, NULL, 0, 0);
+}
+
 static void load_nvs(void)
 {
     size_t len = sizeof(s_st.list);
@@ -80,6 +88,7 @@ static void fire(int id)
         s_st.last_fired_tag[id] = 0;
         save_nvs(true);
         ESP_LOGI(TAG, "once alarm %02u:%02u removed after fire", h, m);
+        notify_changed();
     }
 }
 
@@ -154,6 +163,7 @@ int app_alarm_add(const ll_alarm_t *alarm)
             s_st.list[i] = *alarm;
             s_st.last_fired_tag[i] = 0;
             save_nvs(false);
+            notify_changed();
             return i;
         }
     }
@@ -166,6 +176,7 @@ esp_err_t app_alarm_remove(int id)
     memset(&s_st.list[id], 0, sizeof(ll_alarm_t));
     s_st.last_fired_tag[id] = 0;
     save_nvs(false);
+    notify_changed();
     return ESP_OK;
 }
 
@@ -175,6 +186,7 @@ esp_err_t app_alarm_update(int id, const ll_alarm_t *alarm)
     s_st.list[id] = *alarm;
     s_st.last_fired_tag[id] = 0;
     save_nvs(false);
+    notify_changed();
     return ESP_OK;
 }
 

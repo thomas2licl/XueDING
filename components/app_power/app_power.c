@@ -15,8 +15,13 @@
 #include "app_power.h"
 #include "app_event.h"
 #include "bsp_power.h"
+#include "bsp_task.h"
 
 static const char *TAG = "app_power";
+
+/* 2026-12-02 栈搬 PSRAM（省内部 RAM 2KB,进度 §6.9）:key_task 不得直接调
+ * flash 驱动 API（NVS/分区/文件系统,读也不行）,存储一律经 app_storage */
+static bsp_task_psram_mem_t s_key_mem;
 
 #define POWER_POLL_PERIOD_MS    5000    /* 采集周期 */
 #define POWER_BOOT_DELAY_MS     1000    /* 开机后首测延时（低电保护尽早介入） */
@@ -166,7 +171,7 @@ esp_err_t app_power_init(void)
         return ESP_OK;
     }
 
-    if (xTaskCreate(key_task, "pwr_key", 2 * 1024, NULL, 2, NULL) != pdPASS) {
+    if (bsp_task_create_psram_stack(key_task, "pwr_key", 2 * 1024, NULL, 2, &s_key_mem) != pdPASS) {
         ESP_LOGE(TAG, "create key task failed, shutdown-key degraded");
         /* 不阻塞:电压监测走 slow_tick,仅长按关机降级 */
     }

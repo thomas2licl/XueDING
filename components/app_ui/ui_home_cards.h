@@ -11,11 +11,12 @@ extern "C" {
 /* 主页三槽卡片系统（U3b,2026-11-21 架构先行——卡片视觉待用户设计后填充,
  * 框架接口稳定:卡片=插件,只实现 create/refresh,样式随意换框架不动）
  *
- * 槽: 屏幕三等分(206px),每槽独立上下滑**循环**切换卡片,淡入 150ms;
+ * 槽: 屏幕三等分(206px),每槽独立上下滑**循环**切换卡片,滑动切换 160ms;
  *     三槽默认显示 时钟2/天气/倒计时,同一卡片列表,索引独立=自由组合。
  * 手势: nav 层上下方向转发(app_ui_nav_set_vertical_cb),按起点 x 判槽;
  *       左右滑切页不受影响。主页 on_show 注册/on_hide 注销。
- * 数据: 卡片自带 refresh(1s 轮询当前显示卡);电池经 set_battery 推送快照。 */
+ * 数据: 卡片自带 refresh(1s 轮询当前显示卡);电池经 set_battery 推送快照;
+ *       闹钟列表变更经 set_alarm_dirty 置脏（LL_EV_ALARM_CHANGED 回调）,refresh 据此重算。 */
 
 typedef struct {
     const char *name;                              /* 卡名（日志/调试） */
@@ -35,6 +36,10 @@ void home_cards_tick(void);
 
 /* 电池快照推送（app_ui 的 on_battery 事件回调转发;更新时钟卡状态行） */
 void home_cards_set_battery(const ll_battery_state_t *st);
+
+/* 闹钟列表变更钩子（app_ui 订阅 LL_EV_ALARM_CHANGED 后在事件回调里调用,sys_evt 上下文）:
+ * 只置脏标志、不持锁不碰 LVGL——时钟卡下一次 1s refresh 据此复位分钟门控,立即重算下一条闹钟 */
+void home_cards_set_alarm_dirty(void);
 
 /* 网络状态钩子（U8 WiFi/S3 蓝牙接入后调用;须持 LVGL 锁）
  * wifi_ok=false: WiFi 图标右下橙色小叹号;bt_ok=false: 蓝牙图标整体隐藏 */

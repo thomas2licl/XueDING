@@ -32,11 +32,16 @@ static lv_obj_t *c_row, *c_batt, *c_wifi, *c_wifi_excl, *c_bt, *c_alarm;
 static ll_battery_state_t s_batt_snap;        /* 电池快照（on_battery 事件推送） */
 static bool s_wifi_ok = false, s_bt_ok = false;
 static uint8_t c_last_sec = 0xFF, c_last_min = 0xFF;   /* 去重(create 复位,防切卡后占位文本滞留) */
+static volatile bool s_alarm_dirty;   /* LL_EV_ALARM_CHANGED 置位:强制下次 refresh 重算闹钟行 */
 
 static void card_clock_refresh(void)
 {
     const bsp_rtc_datetime_t *now = app_clock_get_time();
     if (now == NULL) { lv_label_set_text(c_time, "--:--"); return; }
+
+    /* 闹钟列表变了（事件回调置脏）:复位分钟门控,本次秒跳变即重算下一条闹钟——
+     * 否则增删后要等下一分钟才更新（2026-12-02 用户报:回主页最长滞后 59s） */
+    if (s_alarm_dirty) { s_alarm_dirty = false; c_last_min = 0xFF; }
 
     if (now->second != c_last_sec) {
         c_last_sec = now->second;
@@ -428,6 +433,11 @@ void home_cards_tick(void)
 void home_cards_set_battery(const ll_battery_state_t *st)
 {
     if (st) s_batt_snap = *st;
+}
+
+void home_cards_set_alarm_dirty(void)
+{
+    s_alarm_dirty = true;   /* 事件回调上下文（sys_evt 任务）:只置标志,不持锁不碰 LVGL */
 }
 
 void home_cards_set_net(bool wifi_ok, bool bt_ok)

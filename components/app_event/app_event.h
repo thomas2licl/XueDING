@@ -21,6 +21,7 @@ typedef enum {
     /* 闹钟/提醒/倒计时 */
     LL_EV_ALARM_FIRED,        /* 闹钟触发（载荷: 闹钟 id） */
     LL_EV_ALARM_SNOOZE,       /* 贪睡 */
+    LL_EV_ALARM_CHANGED,      /* 闹钟列表变更（增删改/单次触发自删;无载荷,订阅者重读列表） */
     LL_EV_REMINDER_FIRED,     /* 提醒触发 */
     LL_EV_TIMER_FIRED,        /* 沙漏倒计时结束 */
     LL_EV_TIMER_STATE,        /* 倒计时状态变化（运行/取消） */
@@ -50,7 +51,8 @@ typedef enum {
 /* 初始化事件总线（内部创建/获取事件循环） */
 esp_err_t app_event_init(void);
 
-/* 发布事件（在调用者上下文同步分发；timeout 仅用于队列满时） */
+/* 发布事件（esp_event_post 异步投递到默认循环任务 sys_evt,回调不在调用者上下文;
+ * timeout 仅用于队列满时,0=一直等） */
 esp_err_t app_event_post(ll_event_id_t id, const void *data, size_t len, uint32_t timeout_ms);
 
 /* 订阅事件 */

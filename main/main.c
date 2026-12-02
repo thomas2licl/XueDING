@@ -8,6 +8,7 @@
 #include "i2c_bsp.h"
 #include "bsp_exio.h"
 #include "bsp_lcd.h"
+#include "bsp_task.h"
 
 /* 平台服务层 */
 #include "app_event.h"
@@ -31,7 +32,11 @@
 static const char *TAG = "main";
 
 /* ---- slow_tick 调度任务（2026-11-21 任务合并:clock/alarm/hourglass/power 四个
- * 1s/5s 轮询任务并为一个,省 ~9KB 任务栈给 WiFi esf 池;用户建议）---- */
+ * 1s/5s 轮询任务并为一个,省 ~9KB 任务栈给 WiFi esf 池;用户建议。
+ * 2026-12-02 栈搬 PSRAM（省内部 RAM 3KB,进度 §6.9）:本任务及其调用的各 tick
+ * 不得直接调 flash 驱动 API,存储一律经 app_storage）---- */
+static bsp_task_psram_mem_t s_slow_tick_mem;
+
 static void slow_tick_task(void *arg)
 {
     (void)arg;
@@ -85,7 +90,7 @@ void app_main(void)
         bsp_lcd_unlock();
     }
 
-    xTaskCreate(slow_tick_task, "slow_tick", 3 * 1024, NULL, 2, NULL);
+    bsp_task_create_psram_stack(slow_tick_task, "slow_tick", 3 * 1024, NULL, 2, &s_slow_tick_mem);
 
     ESP_LOGI(TAG, "LocalLife S1 skeleton running");
 }

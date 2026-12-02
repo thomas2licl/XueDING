@@ -41,6 +41,7 @@
 | 35 | 11-26 | 开机 WiFi 先于界面连上（got ip 4.3s / UI ready 5.4s），网络状态事件无人订阅即丢失 → 时钟卡叹号常驻，滑走滑回也不消 | 事件驱动的界面状态必须"先订阅、再主动查一次初值" | 进度 §8 11-26;app_ui.c app_ui_init |
 | 36 | 11-26 | 在界面初始化里又去拿界面的锁：自己等自己 200ms 超时后悄悄跳过，日志打了"已连接"，初值却没写进去 | 界面初始化全程由 main 拿着锁调用，里面不能再拿同一把锁；日志只能证明"查到了"，是否"写进了"要看两行日志的时间差或看屏幕 | app_ui.c app_ui_init;main.c |
 | 37 | 11-26 | 时钟卡被滑走销毁后静态控件句柄未清零，home_cards_set_net 仍写已释放对象 → 滑动卡片有概率死机 | 持有控件句柄的卡片必须有 destroy 收尾：删除前清零句柄（仅当句柄确属被删卡片层）；跨模块推送状态的钩子要按"目标可能已不存在"设防 | 进度 §8 11-26;ui_home_cards.c card_clock_destroy |
+| 51 | 12-02 | 闹钟页增删后,主页时钟卡"🔔 下一条闹钟"最长滞后 59s 才更新（用户报;既有 bug,与同日搬栈无关） | 时钟卡/主页 v1 为省重绘按"分钟跳变才重算闹钟行",而 app_alarm 增删改不发任何通知——**"只在时间跳变时刷新"的省重绘门控必须配一条变更通知路径**。修法=事件表补 `LL_EV_ALARM_CHANGED` + `on_alarm_changed` 回调只置脏标志、各 1s timer 里重算（回调不持锁不碰 LVGL:规避 sys_evt 栈余量 660B 与锁不可重入 #36）;create 时 `c_last_min=0xFF` 必重算一次,天然满足 #35"主动查初值"。备选 seq 轮询被否:事件让 app_alarm 契约完整,将来语音/提醒改闹钟任何订阅者受益 | app_ui.c on_alarm_changed;ui_home_cards.c card_clock_refresh;进度 §8 12-02 |
 
 ### LVGL 9.5 集成（全表见 §2）
 
@@ -77,6 +78,7 @@
 | 47 | 12-02 | 想给 NVS 加"写合并层"省 flash 寿命/省连点等待 | 复议后不必做:数据分三类后落盘频率=人工级（单 key 日写几十次;24KB 分区约 250 次写擦一轮、10 万次扇区寿命,余量千万次级）;全工程单 key,批量合并收益≈0;同步写实测 1ms 级感知不到。它是 storage_task 内部逻辑、不改 API,触发条件（日写千次级/JS 高频 save）出现时再补,勿为"可能的高频"预付复杂度 | 进度 §6.9 六末 |
 | 48 | 12-02 | NVS/Flash 地址与三方键档案无档,排查要翻 IDF 源码逆向 | 实测 dump 建档:分区地址 + 三方 registry 见本文件"存储 / NVS·Flash 数据地图";复测:esptool read_flash 0x9000 0x6000 + `tools/nvs_scan.py` | 本文件 |
 | 49 | 12-02 | `nvs_scan.py` 初版只按条目内容列键、不解析状态位图,把 `st_test` 的 Erased 物理残骸误报成"仍存在的有效键",数据地图据此错记"残留待清理" | 判断 NVS 键是否存在必须查**条目状态位图**（页偏移 32–63,每条目 2 bit 低位在前,`0b10`=Written 才有效、`0b00`=Erased 是待 GC 的物理残骸）;工具已补过滤,有效键由误报 31 回归 30 个 | 进度 §6.9 八 |
+| 50 | 12-02 | 公开头文件 `bsp_task.h` 只 include `task.h`,在 `main.c` 里先于 `FreeRTOS.h` 被引入 → 编译报 "include FreeRTOS.h must appear in source files before include task.h" | 公开头文件必须自给自足:include `task.h` 前先 include `FreeRTOS.h`,写在头文件里,不能依赖调用方的 include 顺序（与 #44"组件内新增头文件依赖同步声明"同族） | `components/bsp_common/bsp_task.h` |
 
 ### WiFi / 内存挤压（2026-11-21 全天,9 轮战役终通）
 
@@ -90,7 +92,7 @@
 | 29 | 11-21 | motion 栈砍 2KB 后溢出 | 3KB 是底线（IMU 读+浮点+LVGL 锁切旋转）,不动 | app_motion.c |
 | 30 | 11-21 | sdkconfig sed 改了但数字不变 | sdkconfig 需 **reconfigure** 才进 sdkconfig.h,直接改 sdkconfig 后 `idf.py reconfigure` | 流程 |
 | 33 | 11-26 | esp_wifi_init 峰值凭记忆记成 51K/40K | 内存数字以水位探针实测为准:全链路峰值 25.1~28.6 KiB | 本节下文 |
-| 38 | 11-27 | 内部 RAM 吃紧,各任务栈（~15K）却全占内部 RAM | 任务栈可以搬去 PSRAM:`heap_caps_malloc(…, MALLOC_CAP_SPIRAM)`+`xTaskCreateStaticPinnedToCore` 实测可用（慢约 1%、切换无差别、不崩）;别的任务写 flash 时它只被暂停 ≤28ms,无恙（同日续测）;条件=本任务永不碰 flash 驱动（§1a）,且须定期让出 CPU（满负荷占核超 5s 会触发任务看门狗告警） | 进度 §6.8 实测记录 |
+| 38 | 11-27 | 内部 RAM 吃紧,各任务栈（~15K）却全占内部 RAM | 任务栈可以搬去 PSRAM:`heap_caps_malloc(…, MALLOC_CAP_SPIRAM)`+`xTaskCreateStaticPinnedToCore` 实测可用（慢约 1%、切换无差别、不崩）;别的任务写 flash 时它只被暂停 ≤28ms,无恙（同日续测）;条件=本任务永不碰 flash 驱动（§1a）,且须定期让出 CPU（满负荷占核超 5s 会触发任务看门狗告警）。**2026-12-02 正式落地第一步**:slow_tick/motion/pwr_key 经 `components/bsp_common/bsp_task` helper 搬入,内部堆 +8.2KB;LVGL 主任务与 swdraw 16KB 待搬（进度 §6.9 九） | 进度 §6.8 实测记录 |
 | 39 | 11-27 | 写 flash 时屏幕正在从 PSRAM 往面板搬数据（旋转中转缓冲在 PSRAM,与 flash 共用总线;**esp_lcd 发送时 SPI 驱动仍在内部 RAM 开 22.5KB 临时中转,见进度 §6.9**） | 实测相撞无害:传输不出错,被撞的帧慢约 26ms 后恢复,界面不卡不崩;无需"写 flash 前先让屏幕暂停"（用户目视复核:无花屏、无黑屏、无重启） | 进度 §6.8 实测记录 |
 | 40 | 11-27 | 音频/语音哪些内存必须在内部 RAM（只查源码与官方文档,未上板） | ①I2S 驱动自己的 DMA 缓冲**只能内部 RAM**:驱动写死 INTERNAL+DMA（`i2s_private.h` 的 `I2S_DMA_ALLOC_CAPS`,无开关）,默认 6 段×240 帧,按位宽/声道约 3~6KB 一路,录音、播放各一套;交给 `i2s_channel_read/write` 的数据缓冲可放 PSRAM（驱动用 memcpy 搬运,`i2s_common.c:1382/1432`）。②ESP-SR 语音识别大头在 PSRAM,但另固定占内部 RAM 约 65~78KB（AFE 链 49~60KB + MultiNet 16~18KB;PSRAM 约 3.0~3.7MB）;TTS 运行时 RAM 20KB、flash 2.2MB。当前内部 RAM 只剩约 11~16KB:搬任务栈腾 13~16KB 不够,语音上板前还要再腾几十 KB（**2026-12-01 补:缺口已由进度 §6.9 第①项补平,稳态余量 110.4KB,见"内部 RAM 总账"行**） | 官方 benchmark 文档（master）;IDF v5.5.4 esp_driver_i2s;进度 §6.1③ |
 | 41 | 11-28 | 屏幕传输在内部 RAM 常驻一块 22.5KB 的隐藏中转（11-21"DMA 中转缓冲→PSRAM"的收益被高估） | esp_lcd 的 SPI 面板驱动发数据时不带 `SPI_TRANS_DMA_USE_PSRAM`,SPI 驱动就先把 PSRAM 缓冲拷进内部 RAM 临时块再发;最后一块的临时块要到下一块发命令时才回收,所以常驻。实测令其回收:内部余量多出 22,532 字节。想真正省下须让传输直接从 PSRAM 发（硬件支持,缺的只是标志）;退路是把块改小 | 进度 §6.9 |
@@ -101,7 +103,7 @@
 - WiFi 驱动常驻内部 RAM = **~27.4KB**（TX 池 9.6K + 驱动任务栈 3.5K〔2026-11-28 日志 stack:3584,原记 6.6K 不准〕+ lwIP + phy）——归驱动所有,不随 net_init 任务栈释放,直到 `esp_wifi_deinit()`
 - net_init 任务栈 4KB 是临时的,vTaskDelete 自删即回收
 - **水位探针实测（2026-11-25/26,app_net `heap[...]` 四点;口径=内部堆当前值与开机以来最低水位）**:esp_wifi_init 占用=init 前后差 **27092×4、23660×2 字节**（六次启动,两次偏低 3432 字节,原因未查）,init 期间无更深瞬时下探;start 期间再瞬时下探 1756~1796 字节;**全链路峰值（init 前内部堆 − 最低水位）=25716~29320 字节（25.1~28.6 KiB）,随 init 占用的启动间差异浮动**——曾记的 51K/40K 不成立;未连 WiFi 时最低水位出现在 start 段,连上的四次中两次连接过程比 start 段再低 1936 字节（got-ip 最低 11231）,两次未创新低;got-ip 后回升到 15703~16495）
-- **内部 RAM 总账（2026-11-28 按阶段实测,明细与原始日志见进度 §6.9）**：`app_main` 开始时堆 98,403 字节（链接口径 116KB,系统任务启动已占约 22K）。稳态去向（WiFi 已初始化、未连接）:屏幕 SPI 中转块 22.0K + WiFi 驱动 23.5K + LVGL 两个任务栈 16.4K + lwIP/时钟闹钟初始化等 4.4K + 事件总线 3.8K + slow_tick 与 motion 各 3.4K + 显示触摸 I2C 驱动 3.5K + 按键任务和 ADC 2.5K + NVS 2.1K,空闲 14.9K,**最大连续块只有 10.2K**。（原 2026-11-23 估算"116KB ≈ LVGL 任务栈~6K + DMA 保留池 16K + … + 剩余 ~11.4K"作废）**2026-12-01 更新:关 7 个用不到的 LVGL 颜色格式后（进度 §6.9 四）,稳态空闲 15.3K→110.4K、最大连续块 10.2K→48K——语音内部 RAM 缺口就此补平,余约 33KB 给 I2S DMA 缓冲与语音任务栈**。**2026-12-01 晚补:统一 Flash 任务 `storage_task`（4KB 内部栈 + 队列/同步对象）已落地,临时自测读到内部空闲 102,635B;该读数处于开机 WiFi 重试阶段,不能直接与 110.4KB 稳态基线相减,精确净开销待同口径复测（进度 §6.9 五）**
+- **内部 RAM 总账（2026-11-28 按阶段实测,明细与原始日志见进度 §6.9）**：`app_main` 开始时堆 98,403 字节（链接口径 116KB,系统任务启动已占约 22K）。稳态去向（WiFi 已初始化、未连接）:屏幕 SPI 中转块 22.0K + WiFi 驱动 23.5K + LVGL 两个任务栈 16.4K + lwIP/时钟闹钟初始化等 4.4K + 事件总线 3.8K + slow_tick 与 motion 各 3.4K + 显示触摸 I2C 驱动 3.5K + 按键任务和 ADC 2.5K + NVS 2.1K,空闲 14.9K,**最大连续块只有 10.2K**。（原 2026-11-23 估算"116KB ≈ LVGL 任务栈~6K + DMA 保留池 16K + … + 剩余 ~11.4K"作废）**2026-12-01 更新:关 7 个用不到的 LVGL 颜色格式后（进度 §6.9 四）,稳态空闲 15.3K→110.4K、最大连续块 10.2K→48K——语音内部 RAM 缺口就此补平,余约 33KB 给 I2S DMA 缓冲与语音任务栈**。**2026-12-01 晚补:统一 Flash 任务 `storage_task`（4KB 内部栈 + 队列/同步对象）已落地,临时自测读到内部空闲 102,635B;该读数处于开机 WiFi 重试阶段,不能直接与 110.4KB 稳态基线相减,精确净开销待同口径复测（进度 §6.9 五）**。**2026-12-02 补:slow_tick/motion/pwr_key 三任务栈搬 PSRAM 后,同口径实测稳态空闲 105,671→113,907 字节（+8,236）、最大连续块 43,008→49,152;storage_task 净开销按同口径基线差≈4.8KB（12-01 110,443 − 搬前 105,671）,上句"待复测"销账（进度 §6.9 九）**
 - iPhone 热点须开"最大兼容性"（=2.4GHz,ESP32 不支持 5GHz）
 - 对完时可 `esp_wifi_stop()+deinit()` 回收 27.4KB,需要时重新 init（~2s 重连）——符合需求 §9 联网降频
 - **WiFi/PHY 组件内部 NVS 为系统例外（2026-12-02 只读审计）**：闭源 WiFi 库与 esp_phy 硬编码默认分区 "nvs"（与 `ll/alarms` 共用 24KB/6 页/GC/擦写寿命）,不可改道 app_storage、不可换分区;可关（`ESP_WIFI_NVS_ENABLED`/`ESP_PHY_CALIBRATION_AND_DATA_STORAGE`=n,代价每次开机全量 RF 校准）,暂不做。WiFi 任务栈与硬件收发静态池必须内部 SRAM（关 cache 窗口须继续跑）;动态 buffer/lwIP pbuf 自动优先 PSRAM（TRY_ALLOCATE_WIFI_LWIP=y）。任务间数据交互四条契约见架构 §5 2026-12-02 注
@@ -178,7 +180,7 @@ LWIP_TCPIP_TASK_STACK_SIZE=2048     # 3072→2048
 | **开机图已定稿** | `boot_logo.c` 用户实物素材（已裁装饰边）,勿改;换图方法见 AI 记忆/文件头注释 | 用户 2026-11-19 |
 | **WiFi=临时硬编码** | 当前 SSID/密码写死在 user_config.h（WIFI_TMP_*）,**只是对时临时方案**——正式配网（扫描/设置页/NVS 存储/SmartConfig 等）归 U8 天气阶段;用后即弃,勿在其上叠加正式功能 | 用户 2026-11-21 |
 | **公司电脑不留私人痕迹** | git 提交邮箱用 noreply 地址（历史已重写） | 项目惯例 |
-| **PSRAM 栈任务零 flash 驱动接触** | 工作台（栈）在 PSRAM 的任务不得调用任何会走到 flash 驱动的 API,`esp_flash_*`、`esp_partition_*`、NVS、文件系统,**读也不行**;读写设置交给内部栈任务,其缓冲也须在内部 RAM。依据是 flash 操作期间缓存关闭,PSRAM 与 flash 同不可访问。JS 方案脚本任务的硬约束。2026-11-27 实测:"别的任务写 flash"对它无害（只被暂停 ≤28ms）;自己调未测,按文档禁止。**2026-12-01 补:`app_storage` 已建 4KB 内部 RAM 栈的 `storage_task`（第一阶段 NVS）,调用方栈/数据可在 PSRAM,但交给 flash 驱动的缓冲经内部 RAM 中转,读回也在 Flash 操作完成后才拷回;`app_alarm` 已于 2026-12-02 完成改道(app 层直接 `nvs_*` 调用仅剩 `app_storage.c`),LittleFS 大文件接口待完成,见进度 §6.9 五/六** | ESP-IDF 官方文档 External RAM·限制;进度 §6.8/§6.9 五/六 |
+| **PSRAM 栈任务零 flash 驱动接触** | 工作台（栈）在 PSRAM 的任务不得调用任何会走到 flash 驱动的 API,`esp_flash_*`、`esp_partition_*`、NVS、文件系统,**读也不行**;读写设置交给内部栈任务,其缓冲也须在内部 RAM。依据是 flash 操作期间缓存关闭,PSRAM 与 flash 同不可访问。JS 方案脚本任务的硬约束。2026-11-27 实测:"别的任务写 flash"对它无害（只被暂停 ≤28ms）;自己调未测,按文档禁止。**2026-12-01 补:`app_storage` 已建 4KB 内部 RAM 栈的 `storage_task`（第一阶段 NVS）,调用方栈/数据可在 PSRAM,但交给 flash 驱动的缓冲经内部 RAM 中转,读回也在 Flash 操作完成后才拷回;`app_alarm` 已于 2026-12-02 完成改道(app 层直接 `nvs_*` 调用仅剩 `app_storage.c`),LittleFS 大文件接口待完成,见进度 §6.9 五/六**。**2026-12-02 补:slow_tick/motion/pwr_key 栈已在 PSRAM（经 `bsp_common/bsp_task` helper,进度 §6.9 九）,三任务体注释已注明约束;今后搬任务栈一律用该 helper,红线写在其头注释里** | ESP-IDF 官方文档 External RAM·限制;进度 §6.8/§6.9 五/六/九 |
 
 ---
 

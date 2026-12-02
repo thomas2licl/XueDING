@@ -15,6 +15,7 @@ static const char *s_event_names[LL_EV_MAX] = {
     [LL_EV_NET_STATE]        = "NET_STATE",
     [LL_EV_ALARM_FIRED]      = "ALARM_FIRED",
     [LL_EV_ALARM_SNOOZE]     = "ALARM_SNOOZE",
+    [LL_EV_ALARM_CHANGED]    = "ALARM_CHANGED",
     [LL_EV_REMINDER_FIRED]   = "REMINDER_FIRED",
     [LL_EV_TIMER_FIRED]      = "TIMER_FIRED",
     [LL_EV_TIMER_STATE]      = "TIMER_STATE",

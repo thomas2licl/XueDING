@@ -52,6 +52,7 @@ static lv_obj_t *s_alarm_banner;   /* 响铃横幅（默认隐藏） */
 static lv_timer_t *s_home_timer;   /* 1s 刷新（导航 on_hide 挂起/on_show 恢复） */
 
 static uint8_t s_last_sec = 0xFF;
+static uint8_t s_v1_last_min = 0xFF;   /* v1 分钟门控;闹钟列表变更事件复位,不等下一分钟 */
 
 /* ---- 配色 ---- */
 #define COL_BG      0x101418
@@ -63,7 +64,7 @@ static const char *const k_weekday[7] = { "日", "一", "二", "三", "四", "�
 
 /* ------------------------------------------------------------------ */
 /* 主页 v2（U3,2026-11-21）:三槽卡片系统（ui_home_cards）
- *   三等分槽,每槽独立上下滑循环切换摘要卡片(淡入 150ms),左右滑切页不受影响
+ *   三等分槽,每槽独立上下滑循环切换摘要卡片(滑动切换 160ms),左右滑切页不受影响
  *   卡片=插件(create/refresh),样式待用户设计——当前 4 张为临时样式:
  *   时钟2(时间/日期/闹钟+状态行:电池/WiFi/蓝牙)、天气(占位)、倒计时、提醒(占位)
  * v1 原样保留为夜间模式样式（U12 切换,PROJECT_MEMORY 关键约束） */
@@ -141,10 +142,10 @@ static void home_timer_cb(lv_timer_t *t)
         lv_label_set_text_fmt(s_time_label, "%02u%c%02u",
                               now->hour, (now->second & 1) ? ':' : ' ', now->minute);
 
-        /* 日期/星期/闹钟数只在分钟跳变时更新（避免每秒无谓重绘 2 个区域） */
-        static uint8_t last_min = 0xFF;
-        if (now->minute != last_min) {
-            last_min = now->minute;
+        /* 日期/星期/闹钟数只在分钟跳变时更新（避免每秒无谓重绘 2 个区域）;
+         * 闹钟列表变更事件（on_alarm_changed）会复位 s_v1_last_min,下次秒跳变即重算 */
+        if (now->minute != s_v1_last_min) {
+            s_v1_last_min = now->minute;
             lv_label_set_text_fmt(s_date_label, "%u月%02u日",
                                   now->month, now->day);
             ll_alarm_t alarms[APP_ALARM_MAX];
@@ -223,6 +224,18 @@ static void on_alarm_fired(void *arg, esp_event_base_t base, int32_t id, void *d
     LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id);
     ESP_LOGI(TAG, "event bus OK: ALARM_FIRED, id=%d", *(int *)data);
     /* 横幅显隐由 home_timer_cb 每秒检查 is_ringing 统一处理（避免此处重复持锁逻辑） */
+}
+
+/* 闹钟列表变更（app_alarm 增删改/单次触发自删时发）:只置脏标志——v2 时钟卡经钩子、
+ * v1 复位分钟门控;真正的重读在各自 1s timer（LVGL 任务锁内）做。回调在 sys_evt 任务
+ * 上下文（栈余量仅 ~660B）,不持锁不碰 LVGL（#36:锁不可重入;同 on_alarm_fired 思路）。
+ * 背景:时钟卡/v1 的闹钟行都按"分钟跳变才重算"省重绘,没有此通知增删后最长滞后 59s */
+static void on_alarm_changed(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id); LV_UNUSED(data);
+    home_cards_set_alarm_dirty();
+    s_v1_last_min = 0xFF;
+    ESP_LOGI(TAG, "alarm list changed");
 }
 
 /* 响铃横幅 STOP 按钮 */
@@ -367,6 +380,7 @@ esp_err_t app_ui_init(void)
     app_event_subscribe(LL_EV_BATTERY_STATE, on_battery, NULL);
     app_event_subscribe(LL_EV_ORIENTATION, on_orientation, NULL);
     app_event_subscribe(LL_EV_ALARM_FIRED, on_alarm_fired, NULL);
+    app_event_subscribe(LL_EV_ALARM_CHANGED, on_alarm_changed, NULL);
     app_event_subscribe(LL_EV_NET_STATE, on_net_state, NULL);
 
     /* 初值同步（2026-11-26 真机踩坑）:WiFi 可能在界面建好前就已连上（开机日志

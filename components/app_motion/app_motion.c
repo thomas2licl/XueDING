@@ -17,8 +17,13 @@
 #include "app_event.h"
 #include "bsp_imu.h"
 #include "bsp_lcd.h"
+#include "bsp_task.h"
 
 static const char *TAG = "app_motion";
+
+/* 2026-12-02 栈搬 PSRAM（省内部 RAM 3KB,进度 §6.9）:motion_task 不得直接调
+ * flash 驱动 API（NVS/分区/文件系统,读也不行）,存储一律经 app_storage */
+static bsp_task_psram_mem_t s_task_mem;
 
 /* ---- 轴映射（S1.5 真机标定,2026-11-10）----
  * 屏幕长边(640)对应 IMU 的 Y 轴（实测:横拿时 |ay|≈0.7~1.0,掉头反号）。
@@ -113,7 +118,7 @@ esp_err_t app_motion_init(void)
         return ESP_OK;
     }
 
-    if (xTaskCreate(motion_task, "motion", 3 * 1024, NULL, 2, NULL) != pdPASS) {
+    if (bsp_task_create_psram_stack(motion_task, "motion", 3 * 1024, NULL, 2, &s_task_mem) != pdPASS) {
         /* WiFi 启动后内部 RAM 紧张,建任务可能失败——降级(丢方向自适应)而非 abort */
         ESP_LOGE(TAG, "create task failed, motion degraded (no auto-rotate)");
         return ESP_OK;
