@@ -1,12 +1,15 @@
-/* ui_page_alarms — 闹钟页（U4,一级页 3/9）+ 新建闹钟（二级页,首个二级页样板）
+/* ui_page_alarms — 闹钟面板（U4 一级页 → 2026-12-03 U7.2 迁入设置页右面板）
+ *                   + 新建闹钟（二级页,首个二级页样板,页面内自持）
  *
  * 设计依据:XueDING 交互规范 4.5 + 03_alarms.png;新建页为缺失稿,按规范自行设计
  * （2026-11-19 已授权）。数据:app_alarm 引擎（S2.3,NVS 持久,8 条上限）。
+ * 2026-12-03 用户定稿:闹钟管理属设置类操作,从一级横滑迁入设置页"闹钟"分类
+ * （ui_page_settings 的右面板,≈470×144）;新建页仍 push 二级,pop 回设置页 on_show 刷面板。
  *
- * 布局（640×172）:
- *   列表页:标题"闹钟" | 列表(可纵向滚动,每条 时间+重复+开关) | 底部"+ 添加闹钟"
+ * 布局:
+ *   面板:列表(可纵向滚动,行高 30,约 3 行可见;每条 时间+重复+删除+开关) | 底部"+ 添加闹钟"
  *   新建页:返回 | 标题 | 时/分滚轮 | 单次/每天 | 保存
- * 交互:开关即时生效落 NVS;保存→pop 返回列表自动刷新(on_show 重读);
+ * 交互:开关即时生效落 NVS;保存→pop 返回设置页自动刷新(on_show→panel_refresh);
  *      二级页左边缘右滑=返回（nav 层手势）。 */
 
 #include <stdio.h>
@@ -59,7 +62,7 @@ static void save_btn_cb(lv_event_t *e)
     const int id = app_alarm_add(&a);
     ESP_LOGI(TAG, "add alarm id=%d %02u:%02u %s", id, a.hour, a.minute,
              s_mode == LL_ALARM_DAILY ? "daily" : "once");
-    app_ui_nav_pop();                    /* 列表页 on_show 重读刷新 */
+    app_ui_nav_pop();                    /* 设置页 on_show → 面板重读刷新 */
 }
 
 static void back_btn_cb(lv_event_t *e)
@@ -100,6 +103,7 @@ static void edit_create(void)
     s_roller_h = lv_roller_create(s_edit_scr);
     lv_roller_set_options(s_roller_h, opts_h, LV_ROLLER_MODE_NORMAL);
     lv_roller_set_visible_row_count(s_roller_h, 3);
+    ui_gesture_owner_mark(s_roller_h);   /* 拖动归滚轮,不触发边缘返回手势 */
     lv_obj_set_style_text_font(s_roller_h, UI_FONT_TITLE, 0);
     lv_obj_set_style_bg_color(s_roller_h, lv_color_hex(UI_COL_PANEL), 0);
     lv_obj_set_style_border_width(s_roller_h, 0, 0);
@@ -114,6 +118,7 @@ static void edit_create(void)
     s_roller_m = lv_roller_create(s_edit_scr);
     lv_roller_set_options(s_roller_m, opts_m, LV_ROLLER_MODE_NORMAL);
     lv_roller_set_visible_row_count(s_roller_m, 3);
+    ui_gesture_owner_mark(s_roller_m);
     lv_obj_set_style_text_font(s_roller_m, UI_FONT_TITLE, 0);
     lv_obj_set_style_bg_color(s_roller_m, lv_color_hex(UI_COL_PANEL), 0);
     lv_obj_set_style_border_width(s_roller_m, 0, 0);
@@ -158,9 +163,9 @@ static void edit_open(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 闹钟列表（一级页）                                                    */
+/* 闹钟列表（设置页右面板内容）                                          */
 /* ------------------------------------------------------------------ */
-static lv_obj_t *s_list = NULL;          /* 列表容器 */
+static lv_obj_t *s_list = NULL;          /* 列表容器（纵向滚动） */
 static lv_obj_t *s_empty_hint = NULL;
 static void rebuild(void);               /* 前向声明（trash_cb 先用到） */
 
@@ -196,7 +201,7 @@ static void trash_btn_cb(lv_event_t *e)
     rebuild();
 }
 
-/* 重建列表（on_show/数据变化后调用,LVGL 上下文） */
+/* 重建列表（进面板/pop 回设置页/数据变化后调用,LVGL 上下文） */
 static void rebuild(void)
 {
     lv_obj_clean(s_list);                /* 清空子对象 */
@@ -209,11 +214,11 @@ static void rebuild(void)
 
     for (int i = 0; i < n; i++) {
         lv_obj_t *row = lv_obj_create(s_list);
-        lv_obj_set_size(row, 604, 40);
+        lv_obj_set_size(row, lv_pct(100), 30);
         lv_obj_set_style_bg_color(row, lv_color_hex(UI_COL_PANEL), 0);
         lv_obj_set_style_border_width(row, 0, 0);
         lv_obj_set_style_radius(row, 6, 0);
-        lv_obj_set_style_pad_all(row, 4, 0);
+        lv_obj_set_style_pad_all(row, 3, 0);
         lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
 
@@ -221,18 +226,18 @@ static void rebuild(void)
         lv_obj_set_style_text_font(time_lab, UI_FONT_TITLE, 0);
         lv_obj_set_style_text_color(time_lab, lv_color_hex(UI_COL_FG), 0);
         lv_label_set_text_fmt(time_lab, "%02u:%02u", alarms[i].hour, alarms[i].minute);
-        lv_obj_align(time_lab, LV_ALIGN_LEFT_MID, 12, 0);
+        lv_obj_align(time_lab, LV_ALIGN_LEFT_MID, 10, 0);
 
         lv_obj_t *rep_lab = lv_label_create(row);
         lv_obj_set_style_text_font(rep_lab, UI_FONT_TEXT, 0);
         lv_obj_set_style_text_color(rep_lab, lv_color_hex(UI_COL_DIM), 0);
         lv_label_set_text(rep_lab, k_repeat_name[alarms[i].repeat_mode % 4]);
-        lv_obj_align_to(rep_lab, time_lab, LV_ALIGN_OUT_RIGHT_MID, 16, 0);
+        lv_obj_align_to(rep_lab, time_lab, LV_ALIGN_OUT_RIGHT_MID, 12, 0);
 
-        /* 删除（开关左侧,trash 图标） */
+        /* 删除（开关左侧,trash 图标;与开关拉开 20px 并整体左移,2026-12-03 用户反馈太近） */
         lv_obj_t *trash = lv_button_create(row);
-        lv_obj_set_size(trash, 44, 28);
-        lv_obj_align(trash, LV_ALIGN_RIGHT_MID, -72, 0);
+        lv_obj_set_size(trash, 36, 22);
+        lv_obj_align(trash, LV_ALIGN_RIGHT_MID, -80, 0);
         lv_obj_set_style_bg_color(trash, lv_color_hex(UI_COL_PANEL), 0);
         lv_obj_add_event_cb(trash, trash_btn_cb, LV_EVENT_CLICKED, (void *)(intptr_t)ids[i]);
         lv_obj_t *trash_lab = lv_label_create(trash);
@@ -242,8 +247,8 @@ static void rebuild(void)
         lv_obj_center(trash_lab);
 
         lv_obj_t *sw = lv_switch_create(row);
-        lv_obj_set_size(sw, 52, 26);
-        lv_obj_align(sw, LV_ALIGN_RIGHT_MID, -10, 0);
+        lv_obj_set_size(sw, 46, 22);
+        lv_obj_align(sw, LV_ALIGN_RIGHT_MID, -14, 0);
         lv_obj_set_style_bg_color(sw, lv_color_hex(UI_COL_BRAND), LV_PART_INDICATOR | LV_STATE_CHECKED);
         if (alarms[i].enabled) lv_obj_add_state(sw, LV_STATE_CHECKED);
         lv_obj_add_event_cb(sw, switch_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)ids[i]);
@@ -254,22 +259,20 @@ static void rebuild(void)
     }
 }
 
-lv_obj_t *ui_alarms_create(void)
+lv_obj_t *ui_alarms_panel_create(lv_obj_t *parent, const char *name)
 {
-    lv_obj_t *scr = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(scr, lv_color_hex(UI_COL_BG), 0);
-    lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    LV_UNUSED(name);
+    lv_obj_t *cont = lv_obj_create(parent);
+    lv_obj_set_size(cont, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_bg_opa(cont, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(cont, 0, 0);
+    lv_obj_set_style_pad_all(cont, 0, 0);
+    lv_obj_clear_flag(cont, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *title = lv_label_create(scr);
-    lv_obj_set_style_text_font(title, UI_FONT_TITLE, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(UI_COL_FG), 0);
-    lv_label_set_text(title, "闹钟");
-    lv_obj_align(title, LV_ALIGN_TOP_LEFT, 16, 8);
-
-    /* 列表容器:仅纵向滚动（横向手势留给切页,scroll_dir 限定） */
-    s_list = lv_obj_create(scr);
-    lv_obj_set_size(s_list, 616, 82);
-    lv_obj_align(s_list, LV_ALIGN_TOP_MID, 0, 42);
+    /* 列表区:占面板上部,3 行可见可滚动（仅纵向,横向手势留给切一级页） */
+    s_list = lv_obj_create(cont);
+    lv_obj_set_size(s_list, lv_pct(100), 108);
+    lv_obj_align(s_list, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_set_style_bg_opa(s_list, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(s_list, 0, 0);
     lv_obj_set_style_pad_all(s_list, 0, 0);
@@ -278,17 +281,17 @@ lv_obj_t *ui_alarms_create(void)
     lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
 
     /* 空列表提示 */
-    s_empty_hint = lv_label_create(scr);
+    s_empty_hint = lv_label_create(cont);
     lv_obj_set_style_text_font(s_empty_hint, UI_FONT_TEXT, 0);
     lv_obj_set_style_text_color(s_empty_hint, lv_color_hex(UI_COL_WEAK), 0);
     lv_label_set_text(s_empty_hint, "暂无闹钟");
-    lv_obj_align(s_empty_hint, LV_ALIGN_TOP_MID, 0, 72);
+    lv_obj_align(s_empty_hint, LV_ALIGN_TOP_MID, 0, 44);
     lv_obj_add_flag(s_empty_hint, LV_OBJ_FLAG_HIDDEN);
 
     /* 底部添加按钮（通栏主按钮） */
-    lv_obj_t *add = lv_button_create(scr);
-    lv_obj_set_size(add, 616, 34);
-    lv_obj_align(add, LV_ALIGN_BOTTOM_MID, 0, -8);
+    lv_obj_t *add = lv_button_create(cont);
+    lv_obj_set_size(add, lv_pct(100), 32);
+    lv_obj_align(add, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_set_style_bg_color(add, lv_color_hex(UI_COL_BRAND), 0);
     lv_obj_add_event_cb(add, add_btn_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *add_lab = lv_label_create(add);
@@ -296,10 +299,10 @@ lv_obj_t *ui_alarms_create(void)
     lv_label_set_text(add_lab, "+ 添加闹钟");
     lv_obj_center(add_lab);
 
-    return scr;
+    return cont;
 }
 
-void ui_alarms_on_show(void)
+void ui_alarms_panel_refresh(void)
 {
-    rebuild();
+    if (s_list != NULL) rebuild();
 }

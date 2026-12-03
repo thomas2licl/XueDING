@@ -4,7 +4,8 @@
  *   左：时间大数字 HH:MM（48px,冒号每秒闪烁示活）
  *   中：日期 + 星期 + 闹钟数
  *   右：电池（图标档位+百分比,充电⚡标注）
- *   顶：响铃横幅（闹钟触发时弹出,STOP 停铃;30s 无操作自灭）
+ *   顶：响铃横幅（闹钟触发时弹出,STOP 停铃;30s 无操作自灭）——2026-12-03 起挂 top layer,
+ *       全页面可见可停（原为主页 screen 子对象,离页看不到）
  * 中文字体未引入（U2 规划中）,日期星期暂用数字/英文。
  * 页面级布局/配色在 U3 主页 v2（设计稿三栏）时拆日间/夜间两套,本文件保留为夜间版。 */
 
@@ -23,8 +24,8 @@
 #include "app_ui.h"
 #include "app_ui_nav.h"
 #include "ui_home_cards.h"
-#include "ui_page_alarms.h"
 #include "ui_page_hourglass.h"
+#include "ui_page_settings.h"
 
 /* ============ 开机图（2026-11-19 素材已接入）============
  * 素材 2048×768 PNG → 640×172 RGB565 小端（转换脚本处理,见 boot_logo.c 注释）,
@@ -48,7 +49,7 @@ static lv_obj_t *s_time_label;     /* HH:MM 大数字 */
 static lv_obj_t *s_date_label;     /* 2026-11-18 */
 static lv_obj_t *s_wday_label;     /* WED  🔔n */
 static lv_obj_t *s_batt_label;     /* 电池 */
-static lv_obj_t *s_alarm_banner;   /* 响铃横幅（默认隐藏） */
+static lv_obj_t *s_alarm_banner;   /* 响铃横幅（top layer,全页面可见;默认隐藏） */
 static lv_timer_t *s_home_timer;   /* 1s 刷新（导航 on_hide 挂起/on_show 恢复） */
 
 static uint8_t s_last_sec = 0xFF;
@@ -68,8 +69,6 @@ static const char *const k_weekday[7] = { "日", "一", "二", "三", "四", "�
  *   卡片=插件(create/refresh),样式待用户设计——当前 4 张为临时样式:
  *   时钟2(时间/日期/闹钟+状态行:电池/WiFi/蓝牙)、天气(占位)、倒计时、提醒(占位)
  * v1 原样保留为夜间模式样式（U12 切换,PROJECT_MEMORY 关键约束） */
-static void home_banner_attach(lv_obj_t *parent);   /* 前向(定义在 v1 区) */
-static void home_banner_poll(void);                 /* 前向 */
 
 static lv_timer_t *v2_home_timer;
 
@@ -77,7 +76,6 @@ static void v2_timer_cb(lv_timer_t *t)
 {
     LV_UNUSED(t);
     home_cards_tick();      /* 各槽当前卡数据刷新 */
-    home_banner_poll();     /* 响铃横幅显隐（与 v1 共用逻辑） */
 }
 
 static lv_obj_t *home_v2_create(void)
@@ -87,7 +85,6 @@ static lv_obj_t *home_v2_create(void)
     lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
 
     home_cards_build(screen);          /* 三槽+初始卡片 */
-    home_banner_attach(screen);        /* 响铃横幅 */
 
     v2_home_timer = lv_timer_create(v2_timer_cb, 1000, NULL);
     lv_timer_pause(v2_home_timer);
@@ -158,19 +155,61 @@ static void home_timer_cb(lv_timer_t *t)
                                   k_weekday[now->weekday % 7], enabled);
         }
     }
-
-    /* 响铃横幅随状态显隐（30s 无操作 app_alarm 自停后横幅收起） */
-    home_banner_poll();
 }
 
-/* 横幅显隐检查（v1/v2 timer 共用） */
-static void home_banner_poll(void)
+/* ------------------------------------------------------------------ */
+/* 响铃横幅（2026-12-03 起挂 top layer,所有页面可见可停——原为主页 screen 子对象,
+ * 滑到别的页既看不到也停不了,只能等 30s 自停;用户要求全页面显示。
+ * 显示=LL_EV_ALARM_FIRED 事件持锁立即弹;隐藏=常驻 1s timer 轮询 is_ringing
+ * （自停/停铃后收起）,timer 不随页面暂停。S3 音频接入后升级为全屏响铃页（U13） */
+/* ------------------------------------------------------------------ */
+static lv_timer_t *s_banner_timer;
+static void alarm_stop_btn_cb(lv_event_t *e);      /* 前向(定义在事件回调区) */
+
+static void banner_poll(void)
 {
+    if (s_alarm_banner == NULL) return;
     const bool ringing = app_alarm_is_ringing();
     const bool shown = !lv_obj_has_flag(s_alarm_banner, LV_OBJ_FLAG_HIDDEN);
     if (ringing != shown) {
         (ringing ? lv_obj_clear_flag : lv_obj_add_flag)(s_alarm_banner, LV_OBJ_FLAG_HIDDEN);
     }
+}
+
+static void banner_timer_cb(lv_timer_t *t)
+{
+    LV_UNUSED(t);
+    banner_poll();
+}
+
+static void banner_create_top(void)
+{
+    s_alarm_banner = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_alarm_banner, 640, 40);
+    lv_obj_align(s_alarm_banner, LV_ALIGN_TOP_MID, 0, 0);
+    lv_obj_set_style_bg_color(s_alarm_banner, lv_color_hex(0xB3261E), 0);
+    lv_obj_set_style_border_width(s_alarm_banner, 0, 0);
+    lv_obj_set_style_radius(s_alarm_banner, 0, 0);
+    lv_obj_clear_flag(s_alarm_banner, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *banner_text = lv_label_create(s_alarm_banner);
+    lv_obj_set_style_text_font(banner_text, &noto_sans_sc_24, 0);
+    lv_obj_set_style_text_color(banner_text, lv_color_white(), 0);
+    lv_label_set_text(banner_text, LV_SYMBOL_BELL " 闹钟响了");
+    lv_obj_align(banner_text, LV_ALIGN_LEFT_MID, 16, 0);
+
+    lv_obj_t *btn_stop = lv_button_create(s_alarm_banner);
+    lv_obj_set_size(btn_stop, 100, 30);
+    lv_obj_align(btn_stop, LV_ALIGN_RIGHT_MID, -8, 0);
+    lv_obj_add_event_cb(btn_stop, alarm_stop_btn_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *btn_lab = lv_label_create(btn_stop);
+    lv_obj_set_style_text_font(btn_lab, &noto_sans_sc_24, 0);
+    lv_label_set_text(btn_lab, "停止");
+    lv_obj_center(btn_lab);
+
+    lv_obj_add_flag(s_alarm_banner, LV_OBJ_FLAG_HIDDEN);
+
+    s_banner_timer = lv_timer_create(banner_timer_cb, 1000, NULL);   /* 常驻,不随页面暂停 */
 }
 
 /* ------------------------------------------------------------------ */
@@ -223,7 +262,12 @@ static void on_alarm_fired(void *arg, esp_event_base_t base, int32_t id, void *d
 {
     LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id);
     ESP_LOGI(TAG, "event bus OK: ALARM_FIRED, id=%d", *(int *)data);
-    /* 横幅显隐由 home_timer_cb 每秒检查 is_ringing 统一处理（避免此处重复持锁逻辑） */
+    /* 2026-12-03 起横幅在 top layer、全页面可见:事件到达即持锁弹出（不等 1s 轮询）;
+     * 收起由常驻 banner timer 轮询 is_ringing（自停/停铃后） */
+    if (s_alarm_banner != NULL && bsp_lcd_lock(200)) {
+        lv_obj_clear_flag(s_alarm_banner, LV_OBJ_FLAG_HIDDEN);
+        bsp_lcd_unlock();
+    }
 }
 
 /* 闹钟列表变更（app_alarm 增删改/单次触发自删时发）:只置脏标志——v2 时钟卡经钩子、
@@ -286,42 +330,9 @@ static lv_obj_t *home_create(void)
     lv_label_set_text(s_batt_label, LV_SYMBOL_BATTERY_FULL " --%");
     lv_obj_align(s_batt_label, LV_ALIGN_RIGHT_MID, -30, 0);
 
-    /* 响铃横幅（v1/v2 共用构建,attach 更新 s_alarm_banner 指针） */
-    home_banner_attach(screen);
-
-    /* 1s 刷新（时间/秒闪烁/响铃横幅） */
+    /* 1s 刷新（时间/秒闪烁） */
     s_home_timer = lv_timer_create(home_timer_cb, 1000, NULL);
     return screen;
-}
-
-/* 响铃横幅构建（v1/v2 各挂一份到自己的 screen;s_alarm_banner 指向最后
- * attach 的页面——当前活动页创建于后,即指向活动页的横幅） */
-static void home_banner_attach(lv_obj_t *parent)
-{
-    s_alarm_banner = lv_obj_create(parent);
-    lv_obj_set_size(s_alarm_banner, 640, 40);
-    lv_obj_align(s_alarm_banner, LV_ALIGN_TOP_MID, 0, 0);
-    lv_obj_set_style_bg_color(s_alarm_banner, lv_color_hex(0xB3261E), 0);
-    lv_obj_set_style_border_width(s_alarm_banner, 0, 0);
-    lv_obj_set_style_radius(s_alarm_banner, 0, 0);
-    lv_obj_clear_flag(s_alarm_banner, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *banner_text = lv_label_create(s_alarm_banner);
-    lv_obj_set_style_text_font(banner_text, &noto_sans_sc_24, 0);
-    lv_obj_set_style_text_color(banner_text, lv_color_white(), 0);
-    lv_label_set_text(banner_text, LV_SYMBOL_BELL " 闹钟响了");
-    lv_obj_align(banner_text, LV_ALIGN_LEFT_MID, 16, 0);
-
-    lv_obj_t *btn_stop = lv_button_create(s_alarm_banner);
-    lv_obj_set_size(btn_stop, 100, 30);
-    lv_obj_align(btn_stop, LV_ALIGN_RIGHT_MID, -8, 0);
-    lv_obj_add_event_cb(btn_stop, alarm_stop_btn_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *btn_lab = lv_label_create(btn_stop);
-    lv_obj_set_style_text_font(btn_lab, &noto_sans_sc_24, 0);
-    lv_label_set_text(btn_lab, "停止");
-    lv_obj_center(btn_lab);
-
-    lv_obj_add_flag(s_alarm_banner, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* 导航生命周期：离开主页挂起刷新,回主页恢复（LVGL 任务上下文,免锁） */
@@ -336,14 +347,14 @@ static void home_on_show(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 一级页面表（UI 跟踪 §1 顺序定稿;占位页随 U3~U11 逐页替换为真页面）      */
+/* 一级页面表（UI 跟踪 §1 顺序,2026-12-03 定稿 8 页:闹钟管理迁入设置页 U7;
+ * 占位页随 U8~U11 逐页替换为真页面）                                      */
 /* ------------------------------------------------------------------ */
 static lv_obj_t *ph_weather(void)  { return app_ui_nav_placeholder("天气",  LV_SYMBOL_GPS); }
 static lv_obj_t *ph_reminders(void){ return app_ui_nav_placeholder("提醒",   LV_SYMBOL_LIST); }
 static lv_obj_t *ph_sound(void)    { return app_ui_nav_placeholder("声音",   LV_SYMBOL_AUDIO); }
 static lv_obj_t *ph_photos(void)   { return app_ui_nav_placeholder("相册",   LV_SYMBOL_IMAGE); }
 static lv_obj_t *ph_nightlight(void){ return app_ui_nav_placeholder("夜灯",  LV_SYMBOL_EYE_OPEN); }
-static lv_obj_t *ph_settings(void) { return app_ui_nav_placeholder("设置",   LV_SYMBOL_SETTINGS); }
 
 /* 主页样式三件套表（U12 夜间模式整套切换;当前挂日间 v2,v1 保持编译引用不删） */
 #define HOME_STYLE_DAY     0
@@ -363,19 +374,19 @@ static const ui_page_def_t k_pages[UI_PAGE_COUNT] = {
       .on_show = k_home_styles[HOME_STYLE_DAY].on_show,
       .on_hide = k_home_styles[HOME_STYLE_DAY].on_hide },
     { .name = "天气",  .create = ph_weather },
-    { .name = "闹钟",  .create = ui_alarms_create, .on_show = ui_alarms_on_show },
-    { .name = "沙漏",  .create = ui_hourglass_create, .on_show = ui_hourglass_on_show, .on_hide = ui_hourglass_on_hide },   /* 2026-11-21 顺序定稿:沙漏与闹钟相邻 */
+    { .name = "沙漏",  .create = ui_hourglass_create, .on_show = ui_hourglass_on_show, .on_hide = ui_hourglass_on_hide },   /* 2026-12-03 闹钟迁入设置后升为第 3 页,UI_PAGE_IDX_HOURGLASS 同步 */
     { .name = "声音",  .create = ph_sound },
     { .name = "相册",  .create = ph_photos },
     { .name = "提醒",  .create = ph_reminders },
     { .name = "夜灯",  .create = ph_nightlight },
-    { .name = "设置",  .create = ph_settings },
+    { .name = "设置",  .create = ui_settings_create, .on_show = ui_settings_on_show },   /* U7:闹钟面板在内,新建闹钟为二级页 */
 };
 
 esp_err_t app_ui_init(void)
 {
     show_boot_logo();
-    app_ui_nav_init(k_pages, UI_PAGE_COUNT);   /* 建 9 页+页点+手势,瞬时进主页 */
+    app_ui_nav_init(k_pages, UI_PAGE_COUNT);   /* 建 8 页+页点+手势,瞬时进主页 */
+    banner_create_top();                        /* 响铃横幅挂 top layer + 常驻 1s 轮询 timer */
 
     app_event_subscribe(LL_EV_BATTERY_STATE, on_battery, NULL);
     app_event_subscribe(LL_EV_ORIENTATION, on_orientation, NULL);

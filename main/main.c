@@ -59,7 +59,6 @@ void app_main(void)
      * （2026-12-03 起含 FS 挂载,挂载失败仅 FS 接口降级,NVS 照常）;它不依赖
      * I2C/LCD/事件总线,可安全提前。#27 的 WiFi 抢内存约束复核见进度 §6.9 八。 */
     ESP_ERROR_CHECK(app_storage_init());
-
     /* 板级层：I2C 总线 → IO 扩展 → 显示（横屏 640×172 + 局部刷新） */
     touch_i2c_master_Init();
     ESP_ERROR_CHECK(bsp_exio_init());

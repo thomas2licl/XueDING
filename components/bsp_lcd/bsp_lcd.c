@@ -385,6 +385,20 @@ lv_display_rotation_t bsp_lcd_get_rotation(void)
     return s_rotation;
 }
 
+/* 背光亮度百分比 → LEDC 占空比。语义见头注释:duty 0 = 最亮（GPIO42 接 AP3032 FB,
+ * 占空比越高越暗）。**实测区间（2026-12-03 U12a.1 四轮目视,用户定稿）**:duty<30 与 30
+ * 无可见差别、>155 不可读——两端都是死区（FB 比较器式调光,原理图 FB 基准 0.6V+100nF）。
+ * 故滑条 10~100% 线性映射 duty 155..30,不再让上层碰 lcd_bl_pwm_bsp 的"砍掉量"宏（#57 曾混）。 */
+#define BL_DUTY_BRIGHT  30     /* 100% */
+#define BL_DUTY_DARK    155    /* 10% */
+void bsp_lcd_set_brightness(uint8_t pct)
+{
+    if (pct < 10) pct = 10;
+    if (pct > 100) pct = 100;
+    const uint32_t duty = BL_DUTY_BRIGHT + (100u - pct) * (BL_DUTY_DARK - BL_DUTY_BRIGHT) / 90u;
+    setUpduty((uint16_t)duty);
+}
+
 lv_indev_t *bsp_lcd_get_touch_indev(void)
 {
     return s_touch_indev;

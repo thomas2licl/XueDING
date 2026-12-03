@@ -38,6 +38,7 @@ typedef enum {
 
     /* 电源/显示/姿态 */
     LL_EV_BRIGHTNESS,         /* 亮度变化请求 */
+    LL_EV_NIGHT_MODE,         /* 夜间模式进入/退出（载荷 bool in_night;app_power 发,UI/场景订阅） */
     LL_EV_BATTERY_STATE,      /* 电量/充电/供电来源变化 */
     LL_EV_SCREEN_STATE,       /* 亮屏/息屏 */
     LL_EV_NIGHTLIGHT_STATE,   /* 小夜灯开/关 */

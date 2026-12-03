@@ -14,8 +14,11 @@
 
 #include "app_power.h"
 #include "app_event.h"
+#include "app_clock.h"
+#include "app_storage.h"
 #include "bsp_power.h"
 #include "bsp_task.h"
+#include "bsp_lcd.h"
 
 static const char *TAG = "app_power";
 
@@ -33,6 +36,144 @@ static bsp_task_psram_mem_t s_key_mem;
 #define USB_PLUGOUT_TH_MV       25      /* 下沿阈值:拔出回落（覆盖满电弱沿） */
 #define USB_EDGE_CANCEL_MV      15      /* 候选后一拍反向回落此幅度 → 假沿丢弃 */
 #define USB_INIT_ONLINE_MV      4100    /* 开机首测初值:≥此值判 USB 在线 */
+
+/* ---- 显示/夜间模式（U12a.2,2026-12-03）---- */
+#define DISP_NS                 "ll"
+#define DISP_KEY                "display"
+#define NIGHT_IDLE_ENTER_MS     30000   /* 时段内无操作 30s 进入 */
+#define PREVIEW_HOLD_MS         2000    /* 预览（拖动中/松手后）2s 内 tick 不覆盖背光,到期按当前模式恢复 */
+#define BRIGHT_MIN              10
+#define BRIGHT_MAX              100
+
+static ll_display_cfg_t s_cfg = { .normal_pct = 100, .night_pct = 30, .night_en = false,
+                                  .night_start_h = 22, .night_end_h = 7 };
+static bool s_night = false;
+static uint32_t s_last_activity_ms = 0;
+static bool s_preview = false;
+static uint32_t s_preview_ms = 0;
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+}
+
+static uint8_t clamp_pct(int v)
+{
+    if (v < BRIGHT_MIN) return BRIGHT_MIN;
+    if (v > BRIGHT_MAX) return BRIGHT_MAX;
+    return (uint8_t)v;
+}
+
+static void display_load(void)
+{
+    ll_display_cfg_t t;
+    size_t len = sizeof(t);
+    if (app_storage_nvs_get_blob(DISP_NS, DISP_KEY, &t, &len) == ESP_OK && len == sizeof(t)) {
+        t.normal_pct = clamp_pct(t.normal_pct);
+        t.night_pct = clamp_pct(t.night_pct);
+        if (t.night_start_h > 23) t.night_start_h = 22;
+        if (t.night_end_h > 23) t.night_end_h = 7;
+        s_cfg = t;
+    }
+    ESP_LOGI(TAG, "display cfg: normal %u night %u, night %s %02u:00-%02u:00",
+             s_cfg.normal_pct, s_cfg.night_pct, s_cfg.night_en ? "on" : "off",
+             s_cfg.night_start_h, s_cfg.night_end_h);
+}
+
+static void display_save(void)
+{
+    esp_err_t err = app_storage_nvs_set_blob(DISP_NS, DISP_KEY, &s_cfg, sizeof(s_cfg));
+    if (err != ESP_OK) ESP_LOGE(TAG, "save display cfg failed: %s", esp_err_to_name(err));
+}
+
+/* 时段判定:起<止 区间内;起>止 跨午夜;起==止 全天 */
+static bool in_night_window(uint8_t h)
+{
+    const uint8_t a = s_cfg.night_start_h, b = s_cfg.night_end_h;
+    if (a == b) return true;
+    return (a < b) ? (h >= a && h < b) : (h >= a || h < b);
+}
+
+static void apply_brightness(void)
+{
+    bsp_lcd_set_brightness(s_night ? s_cfg.night_pct : s_cfg.normal_pct);
+}
+
+static void night_set(bool on)
+{
+    if (s_night == on) return;
+    s_night = on;
+    apply_brightness();
+    const bool ev = on;
+    app_event_post(LL_EV_NIGHT_MODE, &ev, sizeof(ev), 0);
+    ESP_LOGI(TAG, "night mode %s", on ? "on" : "off");
+}
+
+/* 1s:时段 + 空闲判定（在 app_power_tick 的 1s 段调用,电压采集仍 5s 分频） */
+static void night_tick(void)
+{
+    const uint32_t now = now_ms();
+    if (s_preview && (now - s_preview_ms) >= PREVIEW_HOLD_MS) {
+        s_preview = false;                   /* 预览超时:按当前模式恢复 */
+        apply_brightness();
+    }
+    if (!s_cfg.night_en) {
+        if (s_night) night_set(false);       /* 开关关掉即退出 */
+        return;
+    }
+    const bsp_rtc_datetime_t *t = app_clock_get_time();
+    if (t == NULL) return;
+    const bool in_win = in_night_window(t->hour);
+    if (s_night) {
+        if (!in_win) night_set(false);       /* 时段外强制退出 */
+    } else if (in_win && !s_preview && (now - s_last_activity_ms) >= NIGHT_IDLE_ENTER_MS) {
+        night_set(true);
+    }
+}
+
+const ll_display_cfg_t *app_power_display_cfg(void) { return &s_cfg; }
+bool app_power_is_night(void) { return s_night; }
+
+void app_power_notify_activity(void)
+{
+    s_last_activity_ms = now_ms();
+    if (s_night) night_set(false);           /* 夜间模式:触摸立即退出,重新计 30s */
+}
+
+void app_power_set_brightness(uint8_t pct, bool night_slot)
+{
+    pct = clamp_pct(pct);
+    if (night_slot) s_cfg.night_pct = pct; else s_cfg.normal_pct = pct;
+    display_save();
+    /* 松手不立即恢复:预览值再保持 PREVIEW_HOLD_MS,然后 night_tick 按当前模式恢复到正确亮度
+     * （2026-12-03 用户定:两根滑条拖动都实时预览,松手 2s 后回到当前模式的值）。
+     * 此前松手即清预览标志、档位不匹配时又不重新应用,亮度会一直停在预览值不恢复 */
+    s_preview = true;
+    s_preview_ms = now_ms();
+}
+
+void app_power_preview_brightness(uint8_t pct)
+{
+    pct = clamp_pct(pct);
+    s_preview = true;
+    s_preview_ms = now_ms();
+    bsp_lcd_set_brightness(pct);
+}
+
+void app_power_set_night_enabled(bool en)
+{
+    s_cfg.night_en = en;
+    display_save();
+    night_tick();                            /* 关掉立刻退出;开启按空闲计时 */
+}
+
+void app_power_set_night_window(uint8_t start_h, uint8_t end_h)
+{
+    s_cfg.night_start_h = start_h % 24;
+    s_cfg.night_end_h = end_h % 24;
+    display_save();
+    night_tick();
+}
 
 /* 锂电电压→百分比（S1.6.2 标定后的典型曲线,单调递减）
  * 满电/90% 两档按供电状态区分（2026-11-13 定）：
@@ -62,6 +203,8 @@ static uint8_t vbat_to_percent(uint16_t mv, bool charging)
 /* 1s tick（slow_tick 调度;原 5s 轮询在内部 5 分频,首测标志保留） */
 void app_power_tick(void)
 {
+    night_tick();   /* 夜间模式判定走 1s 粒度（30s 空闲计时 + 预览超时）,不受下方 5s 分频影响 */
+
     /* 状态跨 tick 保持（原任务局部变量）;5s 分频+首测即测 */
     static int div = 0;
     static bool first = true;
@@ -164,6 +307,12 @@ static void key_task(void *arg)
 
 esp_err_t app_power_init(void)
 {
+    /* 显示/夜间配置:读 NVS、应用开机亮度、空闲计时从开机起算（U12a.2;bsp_lcd 已初始化）。
+     * 不依赖电源硬件,放在电源 init 之前——电源失败降级不影响亮度/夜间 */
+    display_load();
+    apply_brightness();
+    s_last_activity_ms = now_ms();
+
     /* 电源硬件失败不阻塞整机（电源功能降级） */
     esp_err_t err = bsp_power_init();
     if (err != ESP_OK) {

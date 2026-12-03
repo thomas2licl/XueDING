@@ -7,6 +7,7 @@
 
 #include "app_ui_nav.h"
 #include "bsp_lcd.h"
+#include "app_power.h"
 
 /* 中文字体（U2,fonts/ 目录）——占位页页面名显示用 */
 LV_FONT_DECLARE(noto_sans_sc_24);
@@ -123,6 +124,7 @@ static void touch_cb(lv_event_t *e)
     if (indev == NULL) return;
 
     s_touch_ms = lv_tick_get();           /* 任何触摸=有操作,重置页点 3s 计时 */
+    app_power_notify_activity();          /* 也是用户活动:夜间模式立即退出 + 重计 30s（U12a.3） */
     if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
         lv_point_t p;
         lv_indev_get_point(indev, &p);
@@ -140,6 +142,18 @@ static void gesture_cb(lv_event_t *e)
     LV_UNUSED(e);
     lv_indev_t *indev = bsp_lcd_get_touch_indev();
     if (indev == NULL) return;
+
+    /* 手势起于拖动归属控件（UI_FLAG_GESTURE_OWNER 契约,见头注释）:拖动归控件,不翻页。
+     * 目标取"手指按住的对象"= lv_indev_get_active_obj()（indev 处理中的当前对象）,沿父链查标。
+     * 不能用 event param:LVGL 9 给一切带父对象的对象默认置 GESTURE_BUBBLE（lv_obj.c 构造函数）,
+     * indev_gesture 把手势沿父链冒到 screen 才发 indev 级事件,param 恒为 screen
+     * （2026-12-03 真机日志:active=slider 而 param=设置页 screen,标志查不到 → 翻页） */
+    lv_obj_t *target = lv_indev_get_active_obj();
+    if (target == NULL) target = (lv_obj_t *)lv_event_get_param(e);
+    for (lv_obj_t *o = target; o != NULL; o = lv_obj_get_parent(o)) {
+        if (lv_obj_has_flag(o, UI_FLAG_GESTURE_OWNER)) return;
+    }
+
     if (s_anim_busy) return;
     static uint32_t last_gesture_ms = 0;
     if (lv_tick_elaps(last_gesture_ms) < UI_NAV_GESTURE_COOLDOWN_MS) return;

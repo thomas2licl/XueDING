@@ -25,6 +25,12 @@ esp_err_t bsp_lcd_set_rotation(lv_display_rotation_t rot);
 /* 当前旋转方向（app_motion 防抖判定需要） */
 lv_display_rotation_t bsp_lcd_get_rotation(void);
 
+/* 背光亮度百分比（U12a.1,2026-12-03）。GPIO42 接 AP3032 的 FB 反馈脚:LEDC 占空比越高越暗,
+ * duty 0 = 最亮。**实测有效区间 duty 30~155**（两端死区,用户目视定稿）,本接口把 10~100%
+ * 线性映射到该区间;lcd_bl_pwm_bsp 的 LCD_PWM_MODE_N=0xff−N 是"砍掉量"反写、易混——
+ * 上层一律用本接口说百分比,不再直接碰 duty。纯 LEDC,不需要 LVGL 锁。 */
+void bsp_lcd_set_brightness(uint8_t pct);
+
 /* 最近一次有效触摸的原始报文坐标（tx 沿 640 长边, ty 沿 172 短边）
  * S1.7 触摸映射校准诊断用,正式 UI 不依赖 */
 void bsp_lcd_touch_get_raw(uint16_t *tx, uint16_t *ty);

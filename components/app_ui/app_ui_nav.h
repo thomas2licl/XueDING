@@ -15,17 +15,33 @@ extern "C" {
  * 页点指示器置于 top layer（非 clickable,不挡触摸、不随切页滑动）。
  *
  * 机制要点（LVGL 9.5 源码级确认,勿凭记忆改）：
- *  - 手势=经典 gesture（indev.c indev_gesture:累计位移>50px 触发一次;
- *    正被滚动控件消费时不触发——"滑动控件优先"由 LVGL 机制天然保证）;
- *    GESTURE 事件发手指所按对象、不冒泡到 screen（需 LV_OBJ_FLAG_GESTURE_BUBBLE）,
+ *  - 手势=经典 gesture（indev.c indev_gesture:累计位移>gesture_min_distance 触发一次,bsp 设 30px;
+ *    正被滚动容器消费时不触发——但这只覆盖 scroll_obj,滑条/滚轮等非滚动拖动控件
+ *    照样触发（2026-12-03 真机:拖亮度滑条翻页）,故补 UI_FLAG_GESTURE_OWNER 契约,见下）;
+ *    GESTURE 事件先发手指所按对象、再发 indev 级回调;注意 LVGL 9 给一切带父对象的对象默认置
+ *    GESTURE_BUBBLE（lv_obj.c 构造函数）,indev 级回调收到的 param 是冒泡到顶的 screen 而非
+ *    手指所按对象——判"手势起于谁"须用 lv_indev_get_active_obj()（2026-12-03 真机日志证实）。
  *    故本框架订阅 indev 级事件（lv_indev_add_event_cb）统一接收。
  *  - MOVE_LEFT=新屏从右滑入（lv_display.c:新屏 x +W→0,旧屏 0→-W）,
  *    即手指左滑→下一页用 MOVE_LEFT,右滑→上一页用 MOVE_RIGHT。
  *  - 调用方须已持 LVGL 锁（init/gesture 回调均在 LVGL 任务上下文）。 */
 
-#define UI_PAGE_COUNT       9       /* 页面顺序定稿见 UI 跟踪 §1,占位页随功能逐页替换 */
+#define UI_PAGE_COUNT       8       /* 页面顺序定稿见 UI 跟踪 §1（2026-12-03 闹钟迁入设置后 9→8）,占位页随功能逐页替换 */
 #define UI_NAV_ANIM_MS      280     /* 切页动画时长（200 匀速偏快无过程感,280+ease-out 真机定,2026-11-21） */
 #define UI_NAV_ANIM_BUSY_MS (UI_NAV_ANIM_MS + 50)  /* 动画窗口内忽略新手势 */
+
+/* 拖动归属（2026-12-03 用户定）——以拖动为主要交互的控件（滑条/滚轮/将来的旋钮…）创建时调
+ * ui_gesture_owner_mark(),两件事缺一不可:
+ *  ① USER_1 标记:导航层手势回调从手势目标沿父链见此标即不翻页——拖控件只调值;
+ *  ② PRESS_LOCK:LVGL 默认每次读点都重新查找手指下的对象（lv_indev.c indev_proc_press）,
+ *     手指一滑出 10px 高的滑条,按下对象就变成面板容器（滑条收 PRESS_LOST 停止跟随,
+ *     手势目标也无标）——真机"拖滑条仍翻页"正是这条路径。
+ * 契约在控件侧声明,nav 不认识具体控件类型。 */
+#define UI_FLAG_GESTURE_OWNER   LV_OBJ_FLAG_USER_1
+static inline void ui_gesture_owner_mark(lv_obj_t *obj)
+{
+    lv_obj_add_flag(obj, UI_FLAG_GESTURE_OWNER | LV_OBJ_FLAG_PRESS_LOCK);
+}
 
 typedef struct {
     const char *name;                          /* 页名（日志/占位页显示） */

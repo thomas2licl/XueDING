@@ -17,6 +17,7 @@
 | 3 | 11-20 | LVGL 双缓冲 DIRECT 的 sync_areas 漏拷 → 随机闪旧像素 | flush 同步等 DMA 时双缓冲零收益,直接单缓冲根治 | 进度 §6.3 |
 | 4 | 11-20 | 270 方向短前缀与 90 行为不对称 | 前缀刷统一全量 10 块,~10ms 代价换一致性 | 进度 §6.3 |
 | 5 | 11-13 | bootloader 期 ~1s 花屏（背光 CTRL 硬件上拉） | app 软件无法触及,三方案挂起中 | 进度 §6.5 |
+| 60 | 12-03 | 背光调光范围真机标定（U12a.1）:LEDC 50kHz 8bit,**duty 0 = 最亮、255 = 灭**,不是线性感知——duty 30 以下与 30 无差别、155 以下看不清,可用区间 **30（最亮）~155（最暗可读）**,用户目视定稿;映射 `duty = 30 + (100−pct)×125/90`（pct 10~100）。原理:GPIO42 PWM 经 RC 进 AP3032 FB 脚（基准 0.6V）,duty 越小反馈电压越低、恒流环输出越大 → 反直觉"低 duty=亮"（与 #57 ④"宏含义必查"同源）。**调光类外设的有效区间必须真机标定,两端死区裁掉后再做用户映射** | bsp_lcd.c `bsp_lcd_set_brightness`;UI跟踪 U12a.1 |
 
 ### 触摸 / 输入
 
@@ -42,6 +43,8 @@
 | 36 | 11-26 | 在界面初始化里又去拿界面的锁：自己等自己 200ms 超时后悄悄跳过，日志打了"已连接"，初值却没写进去 | 界面初始化全程由 main 拿着锁调用，里面不能再拿同一把锁；日志只能证明"查到了"，是否"写进了"要看两行日志的时间差或看屏幕 | app_ui.c app_ui_init;main.c |
 | 37 | 11-26 | 时钟卡被滑走销毁后静态控件句柄未清零，home_cards_set_net 仍写已释放对象 → 滑动卡片有概率死机 | 持有控件句柄的卡片必须有 destroy 收尾：删除前清零句柄（仅当句柄确属被删卡片层）；跨模块推送状态的钩子要按"目标可能已不存在"设防 | 进度 §8 11-26;ui_home_cards.c card_clock_destroy |
 | 51 | 12-02 | 闹钟页增删后,主页时钟卡"🔔 下一条闹钟"最长滞后 59s 才更新（用户报;既有 bug,与同日搬栈无关） | 时钟卡/主页 v1 为省重绘按"分钟跳变才重算闹钟行",而 app_alarm 增删改不发任何通知——**"只在时间跳变时刷新"的省重绘门控必须配一条变更通知路径**。修法=事件表补 `LL_EV_ALARM_CHANGED` + `on_alarm_changed` 回调只置脏标志、各 1s timer 里重算（回调不持锁不碰 LVGL:规避 sys_evt 栈余量 660B 与锁不可重入 #36）;create 时 `c_last_min=0xFF` 必重算一次,天然满足 #35"主动查初值"。备选 seq 轮询被否:事件让 app_alarm 契约完整,将来语音/提醒改闹钟任何订阅者受益 | app_ui.c on_alarm_changed;ui_home_cards.c card_clock_refresh;进度 §8 12-02 |
+| 59 | 12-03 | 闹钟响铃横幅挂在主页 screen 内、显隐靠主页 1s timer 轮询——用户滑到别的页时闹钟响了既看不到也停不了（主页 timer on_hide 暂停,连检查都停）;用户验收设置页时发现 | **全局提示（横幅/Toast）必须挂 top layer + 常驻 timer 或事件驱动,不能寄生在某个页面的对象树/timer 里**——页面级 timer 随 on_hide 暂停,是"页面私有状态"的机制,不是全局状态的载体。修法:横幅 `lv_layer_top()` 单例,ALARM_FIRED 事件持锁即弹,不随页面暂停的 1s 轮询收起 | app_ui.c banner_create_top/on_alarm_fired;需求 §1 V1.0 条款 |
+| 61 | 12-03 | 显示面板与夜间模式落地（U12a,2026-12-03 用户验收 ✓）:配置 `ll_display_cfg_t`（normal/night pct 10~100、night_en、起止整点）存 NVS `ll`/`display` blob;状态机在 app_power 1s tick:时段内+夜间开+无操作 30s+非预览 → 进入;触摸/关开关/时段外 → 立即退出;进入退出广播 `LL_EV_NIGHT_MODE(bool)` 供 U12 主题切换订阅。**顺带修 bug**:松手 `app_power_set_brightness` 原来直接清预览标志、只在"档位==当前模式"时重新应用 → 白天拖夜间亮度松手后屏幕**一直停在预览值不恢复**（2s 恢复逻辑因标志已清永不触发,用户报"调夜间时当前亮度也变"）。定稿规则:两根滑条拖动都实时预览,松手后预览再保持 2s,由 tick 统一按当前模式恢复 | **清除"临时态"标志必须与"恢复动作"配对出现**——标志一清、恢复条件就没了,等于把临时态固化;恢复逻辑只写一处（tick）,入口只负责置标志+续时。app_power.c night_tick/app_power_set_brightness;架构 §11d |
 
 ### LVGL 9.5 集成（全表见 §2）
 
@@ -53,6 +56,8 @@
 | 13 | 11-20 | lv_event_t/lv_indev_t 结构体私有化 | 只用公开 API;拿不到的字段靠事件自记 |
 | 14 | 11-20 | lv_refr_now 在 esp_event 任务调用→复位 | 仅 LVGL 任务上下文可调 |
 | 15 | 11-20 | canvas RGB565 直写网页色→错色（深色变蓝） | 逐像素写必须位域转换 |
+| 62 | 12-03 | 拖亮度滑条翻页（U12a.4 真机,两轮定位）:①LVGL 9 给**一切带父对象的对象默认置 `GESTURE_BUBBLE`**（lv_obj.c 构造函数 `if(parent) flags|=GESTURE_BUBBLE`）,`indev_gesture` 沿父链冒到 screen 才发 indev 级事件——**indev 级 GESTURE 的 event param 永远是 screen,不是手指按的对象**（诊断日志:active=slider 而 param=设置页 screen）;②无 `PRESS_LOCK` 的对象 LVGL **每次读点都重新查找手指下的对象**,手指抖出 10px 高的滑条 → 按下对象变面板容器（滑条收 PRESS_LOST 停止跟随,手势目标也无标） | 判"手势起于谁"用 `lv_indev_get_active_obj()`（=indev 处理中的当前对象）,不用 param;拖动归属控件（滑条/滚轮）必调 `ui_gesture_owner_mark()`=`USER_1` 标 + `PRESS_LOCK` 两件套（app_ui_nav.h 契约,nav 手势回调沿父链见标即 return）。§2 第 4 条"GESTURE 走 indev 级最干净"仍对,但目标判定要按本条 | app_ui_nav.c gesture_cb;app_ui_nav.h UI_FLAG_GESTURE_OWNER |
+| 63 | 12-03 | 显示面板三连坑:①滚轮选项串用 121B 静态缓冲 sprintf 拼 "00时…23时",按 ASCII 算 5B/项,实际"时"UTF-8 **3 字节**共 143B → 溢出 22B 踩坏相邻 .bss 指针,点"显示"即死机;②`lv_roller_set_visible_row_count()` 按**调用当时**的字体算高度,先算后换 16px 中文字体 → 盒子 32px 装不下两行,下半截被裁;③默认主题给滚轮套 `card` 样式（阴影+行距 6+内边距 10）,3 行实高 78px 超出面板被裁,"阴影只剩上半截" | ①运行时拼接的字符串缓冲按 UTF-8 字节数算,固定选项直接写字串常量;②滚轮先设字体/行距/边距再算高度,或 `lv_obj_set_height` 直接给;③塞进小面板的控件显式压掉主题的阴影/行距/内边距,不依赖默认值 | ui_panel_display.c make_roller |
 
 ### 字体
 
@@ -170,6 +175,7 @@ LWIP_TCPIP_TASK_STACK_SIZE=2048     # 3072→2048
 | 写入者 | namespace | 实测键 | 说明 |
 |---|---|---|---|
 | `app_storage`（我们,storage_task 唯一自研写入路径） | `ll`（idx4） | `alarms` | blob **32B** 整表快照;每次写 = BLOB_IDX 1 条 + 数据 2 条 = **96B** |
+| 同上（2026-12-03 新增,U12a） | `ll`（idx4） | `display` | blob **5B**（`ll_display_cfg_t`:normal_pct/night_pct/night_en/night_start_h/night_end_h,各 u8）,人工级写（滑条松手/开关/滚轮各一次）;读回长度不符即用默认 `{100,30,false,22,7}` |
 | 同上（已删除,仅余物理残骸） | `ll`（idx4） | `st_test` | **逻辑上早已清除**：§6.9 五自测结束即 `erase_key`;dump 中 4 条残骸（p5 e41/e51/e52/e62）状态位全为 `0b00`(Erased),物理字节待 NVS GC 回收。旧版 `nvs_scan.py` 未解析状态位图曾误报为有效键（2026-12-02 修正,见 #49） |
 | `esp_phy`（系统例外） | `phy`（idx3） | `cal_version`（u32=711） / `cal_mac`（blob 6B） / `cal_data`（blob **1904B**） | RF 校准;每次重校写一条 1904B 大头;版本字节 0x00/0x80 写一次交替一次 |
 | WiFi 闭源库（系统例外） | `nvs.net80211`（idx2） | **26 键**：19×u8（opmode/ap.sndchan/sta.chan(=6)/bssid.set/sta.scan_method/sta.sort_method/sta.minauth/sta.pmf_e/pmf_r/rrm_e/btm_e/mbo_e/ft/owe/bss_retry/trans_d/sae_h2e/sae_pk_mode/sta.pwr_reset）+ `sta.minrssi`（i8=-127）+ `sta.lis_intval`（u16=3）+ 5×blob：`sta.ssid`(36B)/`sta.pswd`(65B)/`sta.apinfo`(700B)/`sta.sae_h2e_id`(32B)/`sta.apsw`(2B) | 配置变更时写,与 alarms 共用同一 24KB 分区/GC/寿命 |
@@ -187,11 +193,13 @@ LWIP_TCPIP_TASK_STACK_SIZE=2048     # 3072→2048
 | **开机图已定稿** | `boot_logo.c` 用户实物素材（已裁装饰边）,勿改;换图方法见 AI 记忆/文件头注释 | 用户 2026-11-19 |
 | **WiFi=临时硬编码** | 当前 SSID/密码写死在 user_config.h（WIFI_TMP_*）,**只是对时临时方案**——正式配网（扫描/设置页/NVS 存储/SmartConfig 等）归 U8 天气阶段;用后即弃,勿在其上叠加正式功能 | 用户 2026-11-21 |
 | **公司电脑不留私人痕迹** | git 提交邮箱用 noreply 地址（历史已重写） | 项目惯例 |
+| **背光只走 `bsp_lcd_set_brightness(pct)`** | 亮度以 10~100% 为唯一口径,内部映射到实测 duty 30~155（#60）;任何模块不得直接 `setUpduty`/碰 `LCD_PWM_MODE_*` 宏——语义反直觉（低 duty=亮）,绕过封装=重现 #57 事故 | bsp_lcd.h;#57/#60 |
+| **拖动归属控件必调 `ui_gesture_owner_mark()`** | 滑条/滚轮/将来的旋钮等以拖动为主要交互的控件,创建时必调（= `GESTURE_OWNER` 标 + `PRESS_LOCK` 两件套,缺一不可）;少标 → 拖动翻页,少 PRESS_LOCK → 手指抖出控件即失联（#62） | app_ui_nav.h 契约;#62 |
 | **PSRAM 栈任务零 flash 驱动接触** | 工作台（栈）在 PSRAM 的任务不得调用任何会走到 flash 驱动的 API,`esp_flash_*`、`esp_partition_*`、NVS、文件系统,**读也不行**;读写设置交给内部栈任务,其缓冲也须在内部 RAM。JS 方案脚本任务的硬约束。2026-11-27 实测:"别的任务写 flash"对它无害（只被暂停 ≤28ms）;自己调未测,按文档禁止。**2026-12-01 补:`app_storage` 已建 4KB 内部 RAM 栈的 `storage_task`（第一阶段 NVS）,调用方栈/数据可在 PSRAM,但交给 flash 驱动的缓冲经内部 RAM 中转,读回也在 Flash 操作完成后才拷回;`app_alarm` 已于 2026-12-02 完成改道(app 层直接 `nvs_*` 调用仅剩 `app_storage.c`）;LittleFS 大文件接口已于 2026-12-03 落地（进度 §6.9 十四）**。**2026-12-02 补:slow_tick/motion/pwr_key 栈已在 PSRAM（经 `bsp_common/bsp_task` helper,进度 §6.9 九）,三任务体注释已注明约束;今后搬任务栈一律用该 helper,红线写在其头注释里**。**2026-12-03 机制补全（用户追问后源码核实）:**读 flash 外设接口与写走同一暂停序列（`esp_flash_read` 同经 `start` → `spi_flash_disable_interrupts_caches_and_other_cpu` → `cache_hal_suspend(EXT_MEM, ALL)`——S3 上 flash XIP cache 与 PSRAM cache 同属 EXT_MEM,整体挂起）,故"读也禁"的依据更实。**真正机制=发起者/旁观者**:暂停序列要求发起任务在 cache 挂起后继续执行等待擦写完成——其栈若在 PSRAM 即撞死;而"正在读 XIP const 数据（开机图/字体）"的任务只会成为被暂停的旁观者（两核先停,任务不执行任何访存）,旁观安全。**XIP 读 const 数据合法的依据是"不发起",不是"读不触发暂停"——表述时勿混淆** | ESP-IDF 官方文档 External RAM·限制;进度 §6.8/§6.9 五/六/九/十四;IDF v5.5.4 源码 cache_utils.c/esp_flash_api.c/esp_cache_utils.c 行号存档 |
 
 ---
 
-## 2. LVGL 9.5 集成坑全表（15 条,项目内权威版本）
+## 2. LVGL 9.5 集成坑全表（22 条,项目内权威版本）
 
 改 LVGL 移植层/深度集成前必读；每条都经源码或真机实证：
 
@@ -208,11 +216,15 @@ LWIP_TCPIP_TASK_STACK_SIZE=2048     # 3072→2048
 11. **canvas RGB565 位域**：网页色直接截断成 uint16 会错色（0x080A0E→深蓝;白色碰巧正确掩盖）——`(r>>3)<<11|(g>>2)<<5|(b>>3)`
 12. **lv_refr_now 上下文限制**：仅 LVGL 任务可调,esp_event 任务调用会复位；跨任务更新=持锁改对象+invalidate
 13. **label transform_scale 走图层渲染**：每帧 malloc 大缓冲,LVGL 占满 core0 饿死 IDLE0 看门狗——放大文字用自定义字体文件
-14. **GESTURE 判定与低频报点兼容**：累计位移>50px 触发,单点大位移反而易命中——但报点间隔>去抖窗口时一滑拆多手势,手势层加冷却
+14. **GESTURE 判定与低频报点兼容**：累计位移>gesture_min_distance 触发（LVGL 默认 50px,本项目 bsp 设 30px,2026-11-21）,单点大位移反而易命中——但报点间隔>去抖窗口时一滑拆多手势,手势层加冷却
 15. **主题 transition（80ms）**：按钮状态渐变本身无害——按键闪先查 buffer 层（sync 漏拷曾伪装成 transition 问题）
 16. **单缓冲 DIRECT 下 screen 动画的 invalidate 唤不醒渲染**（2026-11-21 破案,半下午）：触摸切页 0 帧动画,但无触摸的程序切页正常、与其他动画(页点淡入)并发时正常——**screen anim 自身的 invalidate 无法唤醒 refr,普通 anim 的可以**。修复=动画期间 33ms"渲染心跳"(立即首拍+周期 invalidate 两屏+自停);**心跳只可踢 1~2 屏**——首版踢 3 屏全屏把 LVGL 任务打爆、触摸饿死。定位手段：①程序化复现(定时自动切页,剥离触摸变量) ②LVGL 动画生命周期打点(scr_load_anim/anim_completed 的 printf) ③用户观察是重要线索但需日志校准(时间窗口错位曾致两轮空采集)
 17. **lv_timer_t 也是私有结构**（user_data 不可直接访问）——计数用文件级变量;同族:lv_event_t/lv_indev_t(教训 6)
 18. **颜色格式开关按工程实需裁剪（2026-12-01 实测）**：LVGL 默认 11 个 `LV_DRAW_SW_SUPPORT_*` 全开,本工程只用 RGB565——关 7 个（保留 RGB565/ARGB8888/RGB565A8/A8）IRAM 省 86.5KB、上板实测内部堆 +95.1KB;隐式依赖**运行期**才报 unsupported color format（编译期查不出）,关格式后验收须全页+动画目视;纪律:引入新素材类型（32bit 图/网络图片直显等）时同步检查对应格式开关,单开一个仅几 KB——已注在 sdkconfig.defaults 注释
+19. **indev 级 GESTURE 的 param 不是按下对象（2026-12-03 真机,诊断日志实证）**：LVGL 9 给一切带父对象的对象默认置 `LV_OBJ_FLAG_GESTURE_BUBBLE`（lv_obj.c 构造函数）,`indev_gesture`（lv_indev.c）沿父链冒到 screen 才 `lv_indev_send_event`,param 恒为 screen——判"手势起于谁"用 `lv_indev_get_active_obj()`。第 4 条"GESTURE 走 indev 级最干净"仍对,目标判定按本条
+20. **无 `PRESS_LOCK` 的对象每次读点都重新查找**（lv_indev.c `indev_proc_press`：`scroll_obj==NULL && !PRESS_LOCK` → `pointer_search_obj`）:手指滑出薄控件 → 按下对象变成底下的容器,原控件收 `PRESS_LOST` 停止跟随;拖动归属控件必须 `PRESS_LOCK`（`ui_gesture_owner_mark()` 已封装,§1a 红线）
+21. **滚轮高度按"调用当时"的字体算**：`lv_roller_set_visible_row_count()` 用当时的 `text_font`/`line_space`/`border` 算高——先算高度后换字体必然装不下;默认主题还给滚轮套 `card`（阴影/行距 6/内边距 10）,塞小面板要显式压掉并用 `lv_obj_set_height` 直接给高
+22. **UTF-8 字串缓冲按字节数算**："时"等 CJK 在 UTF-8 是 3 字节,`sprintf` 拼选项表按"字符数×常数"分配静态缓冲会溢出踩 .bss（2026-12-03 点面板即死机）;固定选项写字串常量,运行时拼按 `strlen` 实测上限分配
 
 ---
 

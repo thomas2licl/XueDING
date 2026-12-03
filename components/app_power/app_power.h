@@ -9,10 +9,13 @@
 extern "C" {
 #endif
 
-/* app_power — 电源管理服务（S1.6 实体化：电量采集与事件）
+/* app_power — 电源管理服务（S1.6 实体化：电量采集与事件;U12a.2 起含亮度/夜间模式）
  * 5s 周期采集 VBAT/充电态 → 百分比查表 → LL_EV_BATTERY_STATE 上总线 +
- * 串口日志。低电告警（<3.4V 一次,回升 >3.5V 复位）。KEY1 长按 2s 软件关机。
- * 供电档位/息屏/小夜灯状态机为后续阶段（§11a/§11b）。 */
+ * 串口日志。KEY1 长按 2s 软件关机。
+ * 夜间模式（U12a.2,需求 §7 V1.1）：开关启用且处于时段内、无操作 30s → 进入（应用夜间亮度）;
+ * 触摸（app_power_notify_activity）或时段外 → 退出;再次无操作 30s 重新进入。
+ * 进入/退出发 LL_EV_NIGHT_MODE（bool）,U12 主题切换/场景联动订阅。
+ * 显示配置存 NVS `ll/display`（经 app_storage）。IMU 震动退出待 app_motion 扩展。 */
 
 /* LL_EV_BATTERY_STATE 事件载荷 */
 typedef struct {
@@ -21,8 +24,32 @@ typedef struct {
     bool charging;       /* 充电中（STAT 低） */
 } ll_battery_state_t;
 
+/* 显示/夜间配置（NVS blob 本体;新增字段须放末尾,len 不符即回落默认） */
+typedef struct {
+    uint8_t normal_pct;      /* 正常亮度 10~100 */
+    uint8_t night_pct;       /* 夜间亮度 10~100 */
+    bool    night_en;        /* 夜间模式开关 */
+    uint8_t night_start_h;   /* 起始小时 0~23 */
+    uint8_t night_end_h;     /* 结束小时 0~23（与起始相同=全天） */
+} ll_display_cfg_t;
+
 esp_err_t app_power_init(void);
-void app_power_tick(void);       /* 1s tick（slow_tick 调度;内部 5s 分频） */
+void app_power_tick(void);       /* 1s tick（slow_tick 调度;电压 5s 分频,夜间判断 1s） */
+
+/* ---- 显示/夜间（U12a.2;显示面板与语音调用）---- */
+const ll_display_cfg_t *app_power_display_cfg(void);
+bool app_power_is_night(void);
+
+/* 任何用户触摸 → 夜间模式立即退出 + 重计 30s（nav 层 touch_cb 调,LVGL 上下文免锁） */
+void app_power_notify_activity(void);
+
+/* 松手:写入配置并落 NVS;预览值再保持 2s,之后按当前模式恢复到对应档的亮度
+ * （两根滑条拖动都实时预览,不管当前是否处于该档——2026-12-03 用户定） */
+void app_power_set_brightness(uint8_t pct, bool night_slot);
+/* 拖动预览:只改背光不落盘,2s 内 tick 不覆盖 */
+void app_power_preview_brightness(uint8_t pct);
+void app_power_set_night_enabled(bool en);
+void app_power_set_night_window(uint8_t start_h, uint8_t end_h);
 
 #ifdef __cplusplus
 }

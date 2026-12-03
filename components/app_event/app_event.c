@@ -26,6 +26,7 @@ static const char *s_event_names[LL_EV_MAX] = {
     [LL_EV_SCENE_ENTER]      = "SCENE_ENTER",
     [LL_EV_SCENE_EXIT]       = "SCENE_EXIT",
     [LL_EV_BRIGHTNESS]       = "BRIGHTNESS",
+    [LL_EV_NIGHT_MODE]       = "NIGHT_MODE",
     [LL_EV_BATTERY_STATE]    = "BATTERY_STATE",
     [LL_EV_SCREEN_STATE]     = "SCREEN_STATE",
     [LL_EV_NIGHTLIGHT_STATE] = "NIGHTLIGHT_STATE",
