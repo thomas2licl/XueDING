@@ -705,7 +705,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - 探针踩坑记（PROJECT_MEMORY #52）:第一版探针在 `heap_caps_walk` 回调里直接 `ESP_LOGI` → 开机循环 abort。根因:walk 持堆锁执行回调,printf 惰性初始化 newlib 锁要 malloc,持锁临界区内分配失败→abort。**walk 回调里只准收集到静态数组,walk 结束后再打印。**改两段式后一次通过。
 - 探针已撤、正式固件重建重烧:bin `0x2ce0d0`,启动零 `heap_probe` 行,`before-init=129,811` 同口径,板上固件与仓库一致。
 - **余下可搬:仅 swdraw 8KB**（vendor `lv_freertos.c` 的 `xTaskCreate`,需带 LocalLife 注释的补丁,单独一轮）。IDF 系统任务栈（sys_evt/esp_timer/ipc/idle 约 13.3K）由 IDF 动态创建,不可搬。
-- 待用户确认:今日启动日志 `alarm engine ready (1 enabled)`——12-02 删除测试闹钟后为 0,疑为用户自加,非本轮改动引入（本轮未触碰 app_alarm/NVS 写路径）。
+- 已确认（2026-12-03）:启动日志 `alarm engine ready (1 enabled)` 系**用户自加闹钟**,非异常——顺带构成一次真实 UI add 同步写路径的运行验证（本轮未触碰 app_alarm/NVS 写路径）。
 
 ---
 
