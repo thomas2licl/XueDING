@@ -80,6 +80,7 @@
 | 49 | 12-02 | `nvs_scan.py` 初版只按条目内容列键、不解析状态位图,把 `st_test` 的 Erased 物理残骸误报成"仍存在的有效键",数据地图据此错记"残留待清理" | 判断 NVS 键是否存在必须查**条目状态位图**（页偏移 32–63,每条目 2 bit 低位在前,`0b10`=Written 才有效、`0b00`=Erased 是待 GC 的物理残骸）;工具已补过滤,有效键由误报 31 回归 30 个 | 进度 §6.9 八 |
 | 50 | 12-02 | 公开头文件 `bsp_task.h` 只 include `task.h`,在 `main.c` 里先于 `FreeRTOS.h` 被引入 → 编译报 "include FreeRTOS.h must appear in source files before include task.h" | 公开头文件必须自给自足:include `task.h` 前先 include `FreeRTOS.h`,写在头文件里,不能依赖调用方的 include 顺序（与 #44"组件内新增头文件依赖同步声明"同族） | `components/bsp_common/bsp_task.h` |
 | 52 | 12-03 | 临时堆布局探针在 `heap_caps_walk` 回调里直接 `ESP_LOGI` → 开机循环 abort 于 `lock_init_generic`（newlib locks.c:77） | **walk 回调在堆锁内执行,禁止任何 printf/LOG**:printf 首次调用惰性初始化 newlib 锁要 malloc,持锁临界区内分配失败直接 abort。正确写法两段式——回调只把数据收集进静态数组,walk 返回后再统一打印 | 进度 §6.9 十一 |
+| 53 | 12-03 | swdraw 8KB 栈可搬,但创建代码在 vendor `managed_components/lvgl__lvgl/src/osal/lv_freertos.c`——改它,组件重装/LVGL 升级会**静默还原**补丁;权衡（混跑正确性已实证、代价仅 8KB）后暂缓 | 不搬时无维护风险;激活条件=语音实测差这 8K。届时打补丁纪律三件套:①头部 LocalLife 大注释;②升级/重装 LVGL 前必 grep `LocalLife patch` 锚点;③开机日志 `task 'swdraw' stack in PSRAM` 行为防回退标志。**通用教训:任何 managed_components 内的改动都要"锚点注释+升级前检查+运行时日志标志"三件套,否则补丁消失无感知** | 进度 §6.9 十一 |
 
 ### WiFi / 内存挤压（2026-11-21 全天,9 轮战役终通）
 

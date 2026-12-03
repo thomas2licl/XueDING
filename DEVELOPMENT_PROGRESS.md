@@ -614,7 +614,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - [x] 关掉用不到的 7 个 LVGL 颜色格式开关 ✅ 2026-12-01 验收记录见本节"四"——稳态内部堆 +95.1KB,语音缺口补平
 - [ ] LVGL 内存池搬 PSRAM;沙漏页画布搬 PSRAM
 - [ ] 屏幕传输改直接从 PSRAM 发,去掉 22.5KB 中转块
-- [ ] 任务栈搬 PSRAM（🔶 第一步已落地 ✅ 2026-12-02:slow_tick 3K/motion 3K/pwr_key 2K 经 `bsp_task_create_psram_stack` 搬入,稳态内部堆 105,671→113,907（+8,236B）、最大连续块 43,008→49,152,验收见本节"九";余 LVGL 主任务 8K 与 swdraw 8K 未搬（后者要改 LVGL osal `lv_freertos.c`）;前置的内部栈 flash 专用任务 `storage_task` 已建并验收,见本节"五";`app_alarm` 等 NVS 改道已于 2026-12-02 完成,见本节"六"）
+- [x] 任务栈搬 PSRAM（✅ **收官 2026-12-03**:四任务 16KB 迁入——slow_tick 3K/motion 3K/pwr_key 2K（12-02,见"九"）+ LVGL 主任务 8K 钉核变体保 core 0（12-03,见"十一"）;稳态内部空闲 129.8KB/最大连续块 94.5K,flush perf 同级;**swdraw 8K 暂缓**,激活条件与 vendor 补丁纪律见"十一";前置的内部栈 flash 专用任务 `storage_task` 与 NVS 改道见"五/六"）
 - [ ] （可选）LVGL 热代码移出 IRAM、WiFi 的 IRAM 优化开关、WiFi 不用时注销
 
 **四、第①项上板验收记录（2026-12-01,改动已入正式配置 sdkconfig.defaults）**
@@ -704,7 +704,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - **堆布局探针结论（实测推翻 12-02 预测）**:WiFi init 前内部空闲共 6 块——15,956 / 7,780(RTC) / 12 / 32,024 / 12 / **94,548 @ 0x3fcd25b8**。最大连续块 **48K→94.5K,接近翻倍**,LVGL 栈腾出的 8K 洞与尾部大块**合并了**（12-02 预测"洞不相邻、未必变大"不成立）;129.6K 空闲中整块占 73%。§6.9 十的三档手段（顺序设计/预留占位）暂不需要,语音引入时再复测。
 - 探针踩坑记（PROJECT_MEMORY #52）:第一版探针在 `heap_caps_walk` 回调里直接 `ESP_LOGI` → 开机循环 abort。根因:walk 持堆锁执行回调,printf 惰性初始化 newlib 锁要 malloc,持锁临界区内分配失败→abort。**walk 回调里只准收集到静态数组,walk 结束后再打印。**改两段式后一次通过。
 - 探针已撤、正式固件重建重烧:bin `0x2ce0d0`,启动零 `heap_probe` 行,`before-init=129,811` 同口径,板上固件与仓库一致。
-- **余下可搬:仅 swdraw 8KB**（vendor `lv_freertos.c` 的 `xTaskCreate`,需带 LocalLife 注释的补丁,单独一轮）。IDF 系统任务栈（sys_evt/esp_timer/ipc/idle 约 13.3K）由 IDF 动态创建,不可搬。
+- **swdraw 8KB 暂缓（2026-12-03 用户拍板）**:正确性无障碍——主任务 PSRAM 栈与 swdraw 内部栈混跑已当日实测（协作走任务队列/完成信号量/帧缓冲等共享区,无一经过任务栈;写 flash 关 cache 窗口两核同停,栈位置不引入不对称）;不搬则 vendor 补丁风险整个消失,稳态停在 129.8KB。**激活条件:语音实测真差这 8K 时再打补丁**。补丁纪律三件套（届时执行）:①补丁头部 LocalLife 大注释（改什么/为什么/日期）;②升级或重装 LVGL 前必须 grep `LocalLife patch` 锚点确认补丁仍在（managed_components 重装会静默还原补丁）;③开机日志 `task 'swdraw' stack in PSRAM` 行是生效标志,该行消失=补丁被冲掉需重打。补丁只换 `lv_freertos.c` 的任务创建行（栈/优先级/参数不动）,搬后以 flush perf avg 39~40ms 不退为验收判据。IDF 系统任务栈（sys_evt/esp_timer/ipc/idle 约 13.3K）由 IDF 动态创建,不可搬。**任务栈搬 PSRAM 主题就此收官:四任务 16KB 迁入,稳态 129.8KB/最大连续块 94.5K 落档**。
 - 已确认（2026-12-03）:启动日志 `alarm engine ready (1 enabled)` 系**用户自加闹钟**,非异常——顺带构成一次真实 UI add 同步写路径的运行验证（本轮未触碰 app_alarm/NVS 写路径）。
 
 ---
@@ -747,6 +747,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 | 日期 | 变更内容 |
 |------|----------|
+| 2026-12-03 | **swdraw 搬栈暂缓 + 任务栈搬 PSRAM 主题收官（§6.9 十一,纯决策文档）**：主任务 PSRAM 栈与 swdraw 内部栈混跑正确性当日实证（协作全走共享区不经任务栈）;swdraw 8K 不搬,vendor 补丁风险消失,稳态定档 129.8KB/最大连续块 94.5K;激活条件=语音实测缺口,补丁纪律三件套入 PROJECT_MEMORY #53。待办区任务栈项勾销收官 |
 | 2026-12-03 | **LVGL 主任务搬 PSRAM 栈,钉核保持（§6.9 十一）**：`bsp_task` 新增钉核变体 `bsp_task_create_psram_stack_pinned`（回退也保核）,`bsp_lcd.c` LVGL 任务（8KB,core 0）改走它——搬栈不改调度,防将来语音上 core 1 与 LVGL 抢核。上板:稳态 +9,392B（before-init 120,211→129,603）,flush perf 39~40ms 同级,零异常。堆布局探针（量完即撤）:最大连续块 **48K→94.5K 翻倍**,LVGL 栈洞与尾部大块合并,推翻 12-02"洞不相邻"预测,三档手段暂不需要。探针踩坑 #52:heap_caps_walk 回调里 printf→持锁内 malloc 失败→abort,改先收集后打印。撤探针重建重烧 bin `0x2ce0d0`。余下仅 swdraw 8K 可搬 |
 | 2026-12-02 | **内存后续讨论备忘入档（§6.9 十,纯文档无代码）**:搬 LVGL 主任务+swdraw 后稳态内部空闲约 130KB 的预算、语音占用粗算（90~120K,够用不宽裕）、最大连续块被永久块切碎的机制（当前 114K 空闲整块仅 48K,搬走两栈的洞不相邻）、三档手段（布局探针/顺序设计/预留占位）;明日计划=搬 LVGL 栈+同次打堆布局探针。§6.2 待办补指向 |
 | 2026-12-02 | **闹钟列表变更通知修复（用户报:增删闹钟后时钟卡"🔔 下一条闹钟"要等一会才更新）**：根因为既有设计——时钟卡（`ui_home_cards.c` `card_clock_refresh`）与主页 v1（`app_ui.c` home_timer）为省重绘按"分钟跳变才重算闹钟行",而 `app_alarm` 增删改不发任何通知,回主页卡片又不重建 → 最长滞后到下一分钟（0~59s 随机,恰跨分钟则"立即"）;与同日搬栈无关。**修法（用户定:用优雅方式）**:事件表补 `LL_EV_ALARM_CHANGED`（无载荷）,`app_alarm` add/remove/update 与 fire 单次自删处广播;`app_ui` 新增 `on_alarm_changed` 回调**只置脏标志**（v2 经 `home_cards_set_alarm_dirty()`,v1 复位文件级 `s_v1_last_min`）,真正重读仍在各自 1s timer（LVGL 任务锁内）做——不持锁不碰 LVGL,规避 sys_evt 栈余量 660B 与锁不可重入（#36）;时钟卡 refresh 见脏即复位 `c_last_min`,≤1s 更新。备选"seq 轮询"被否:事件让 app_alarm 契约完整,将来语音/提醒改闹钟任何订阅者受益。上板（COM9）:用户 6 次增删,日志 6 条 `alarm list changed` 与 `ui_alarms` 增删行同时间戳,用户目视回主页 ≤1s 更新 ✓,零 Guru/assert;板上闹钟已清空。bin `0x2cdf70`。PROJECT_MEMORY 新增 #51;架构 §4 事件表/UI 跟踪 §6 同步。顺带发现并改正 `app_event.h`"在调用者上下文同步分发"注释（实现为 esp_event_post 异步投递到 sys_evt 任务） |
