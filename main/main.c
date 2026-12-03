@@ -55,7 +55,8 @@ void app_main(void)
     ESP_LOGI(TAG, "LocalLife boot (S1 skeleton)");
 
     /* app_storage 必须是 app 层第一个创建的任务:storage_task 用 4KB 静态内部
-     * RAM 栈,app_storage_init() 阻塞等待 NVS 初始化完成才返回;它不依赖
+     * RAM 栈,app_storage_init() 阻塞等待 NVS 与 LittleFS 初始化完成才返回
+     * （2026-12-03 起含 FS 挂载,挂载失败仅 FS 接口降级,NVS 照常）;它不依赖
      * I2C/LCD/事件总线,可安全提前。#27 的 WiFi 抢内存约束复核见进度 §6.9 八。 */
     ESP_ERROR_CHECK(app_storage_init());
 

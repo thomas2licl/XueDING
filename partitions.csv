@@ -1,5 +1,8 @@
-# Name,   Type, SubType, Offset,  Size, Flags
+# Name,   Type, SubType, Offset,   Size,     Flags
 # Note: if you have increased the bootloader size, make sure to update the offsets to avoid overlap
-nvs,      data, nvs,     ,         0x6000,
-phy_init, data, phy,     ,         0x1000,
-factory,  app,  factory, ,         8M,
+# 2026-12-03: 加 storage 分区(LittleFS,3M @ 0xC10000)——架构 §7.4 2026-12-01 拍板布局落地:
+# factory 暂保 8M,0x810000~0xC10000 预留 4M 供将来 factory 扩 12M(不动 storage),尾部 0xF10000~0x1000000 机动
+nvs,      data, nvs,     ,          0x6000,
+phy_init, data, phy,     ,          0x1000,
+factory,  app,  factory, ,          8M,
+storage,  data, littlefs,0xC10000,  3M,

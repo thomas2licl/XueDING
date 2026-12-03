@@ -1,1 +1,1 @@
-idf_component_register(SRCS "app_storage.c" INCLUDE_DIRS "." REQUIRES nvs_flash)
+idf_component_register(SRCS "app_storage.c" INCLUDE_DIRS "." REQUIRES nvs_flash joltwallet__littlefs)

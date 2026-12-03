@@ -9,12 +9,28 @@
 extern "C" {
 #endif
 
-/* NVS 只承载设置/闹钟等小键值数据；大文件后续走 LittleFS 分块接口。 */
+/* NVS 只承载设置/闹钟等小键值数据；大文件走 LittleFS 分块接口。 */
 #define APP_STORAGE_NVS_MAX_BLOB      4096
 #define APP_STORAGE_NVS_TIMEOUT_MS    5000
 
-/* 创建内部 RAM 栈的 storage_task，并等待它完成 NVS 初始化。 */
+/* LittleFS 大文件接口（2026-12-03 第二阶段,板载 storage 分区 3M）：
+ * 单次读写载荷上限——更大的数据由调用方分块调用;
+ * 读路径:先 file_size 再按需分块读,避免盲目分配。 */
+#define APP_STORAGE_FILE_MAX_RW       (512 * 1024)
+#define APP_STORAGE_FS_MOUNT          "/store"
+
+/* 创建内部 RAM 栈的 storage_task，并等待它完成 NVS 与 LittleFS 初始化
+ * （LittleFS 挂载失败不报错,仅 FS 接口返回 INVALID_STATE,NVS 照常可用）。 */
 esp_err_t app_storage_init(void);
+
+/* ---- LittleFS 大文件接口（路径必须以 "/store/" 开头）----
+ * 语义与 NVS 接口同构:任务上下文调用、同步、5s 超时、数据经内部 RAM 中转
+ * （调用方缓冲可在 PSRAM）。write 整文件覆盖;read 按容量读回,实际长度写回 *len;
+ * delete 删除;size 查询（不存在返回 ESP_ERR_NOT_FOUND）。 */
+esp_err_t app_storage_file_write(const char *path, const void *data, size_t len);
+esp_err_t app_storage_file_read(const char *path, void *out, size_t *len);
+esp_err_t app_storage_file_delete(const char *path);
+esp_err_t app_storage_file_size(const char *path, size_t *size);
 
 /* 以下接口仅供任务上下文调用，禁止在 ISR 中使用。
  * 调用方不得自行调用 nvs_*：实际 Flash 操作统一由 storage_task 执行。

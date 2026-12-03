@@ -1,11 +1,17 @@
-/* app_storage — 统一 Flash 访问服务（第一阶段：NVS）
+/* app_storage — 统一 Flash 访问服务（第一阶段：NVS；2026-12-03 第二阶段：LittleFS 大文件）
  *
- * 所有 nvs_flash/nvs 调用都只发生在内部 RAM 栈的 storage_task 中。
+ * 所有 nvs_flash/nvs/littlefs 调用都只发生在内部 RAM 栈的 storage_task 中。
  * 请求数据在入队前复制到内部 RAM，读回数据在请求完成后才拷给调用方，
- * 因此调用方的栈和数据缓冲可以位于 PSRAM。大文件后续由 LittleFS 分块接口承载。 */
+ * 因此调用方的栈和数据缓冲可以位于 PSRAM。
+ * LittleFS：板载 storage 分区（3M @ 0xC10000，架构 §7.4），VFS 挂载点 /store，
+ * 承载 JS 脚本/静态资源/可更新大文件；单次请求载荷上限 512KB，
+ * 更大数据由调用方分块（接口见 app_storage.h）。 */
 
 #include <stdbool.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -15,6 +21,7 @@
 #include "esp_log.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "esp_littlefs.h"
 
 #include "app_storage.h"
 
@@ -24,21 +31,31 @@
 #define STORAGE_QUEUE_LEN           8
 #define STORAGE_INIT_TIMEOUT_MS     5000
 
+/* LittleFS 分区与挂载（架构 §7.4：分区名 storage,VFS 基路径 /store） */
+#define STORAGE_FS_PARTITION        "storage"
+#define STORAGE_FS_MOUNT            "/store"
+#define STORAGE_FS_PATH_MAX         64      /* /store/xxx.js 级别,不含深目录 */
+
 static const char *TAG = "app_storage";
 
 typedef enum {
     STORAGE_OP_NVS_GET_BLOB,
     STORAGE_OP_NVS_SET_BLOB,
     STORAGE_OP_NVS_ERASE_KEY,
+    STORAGE_OP_FS_WRITE,        /* 整文件写入（覆盖） */
+    STORAGE_OP_FS_READ,         /* 整文件读出 */
+    STORAGE_OP_FS_DELETE,
+    STORAGE_OP_FS_SIZE,         /* 查文件大小（不存在返回 ESP_ERR_NOT_FOUND） */
 } storage_op_t;
 
 typedef struct {
     storage_op_t op;
     char ns[NVS_NS_NAME_MAX_SIZE];
     char key[NVS_KEY_NAME_MAX_SIZE];
-    uint8_t *buf;                 /* 内部 RAM：NVS 实际读写的数据 */
-    size_t len;                   /* set: 数据长度；get: 输出容量 */
-    size_t actual_len;            /* get: NVS 返回的实际长度 */
+    char path[STORAGE_FS_PATH_MAX];   /* FS 类请求:完整 VFS 路径（/store/…） */
+    uint8_t *buf;                 /* 内部 RAM：FS/NVS 实际读写的数据 */
+    size_t len;                   /* set/write: 数据长度；get/read: 输出容量 */
+    size_t actual_len;            /* get/read: 返回的实际长度 */
     SemaphoreHandle_t done;       /* NULL 表示异步请求 */
     esp_err_t result;
     bool completed;
@@ -52,6 +69,7 @@ static StackType_t s_task_stack[STORAGE_STACK_SIZE / sizeof(StackType_t)];
 static SemaphoreHandle_t s_init_done;
 static SemaphoreHandle_t s_state_lock;
 static volatile bool s_nvs_ready;
+static volatile bool s_fs_ready;   /* LittleFS 挂载成功标志（挂载在 NVS init 之后） */
 static esp_err_t s_init_err = ESP_ERR_INVALID_STATE;
 
 static esp_err_t storage_validate_name(const char *name)
@@ -145,6 +163,80 @@ static void storage_execute_nvs(storage_request_t *req)
     req->result = err;
 }
 
+/* ---- LittleFS 执行体（storage_task 上下文,内部 RAM 栈）---- */
+
+static void storage_execute_fs(storage_request_t *req)
+{
+    esp_err_t err = ESP_FAIL;
+
+    switch (req->op) {
+    case STORAGE_OP_FS_WRITE: {
+        /* "w+b" 截断重写,天然覆盖语义;掉电安全由 LittleFS 保证（写入原子换页） */
+        FILE *f = fopen(req->path, "w+b");
+        if (f == NULL) { req->result = ESP_ERR_NOT_FOUND; return; }
+        const size_t n = fwrite(req->buf, 1, req->len, f);
+        err = (n == req->len) ? ESP_OK : ESP_FAIL;
+        if (fclose(f) != 0 && err == ESP_OK) err = ESP_FAIL;
+        break;
+    }
+    case STORAGE_OP_FS_READ: {
+        FILE *f = fopen(req->path, "rb");
+        if (f == NULL) { req->result = ESP_ERR_NOT_FOUND; return; }
+        const size_t n = fread(req->buf, 1, req->len, f);
+        const bool eof = feof(f) != 0;
+        fclose(f);
+        if (n == req->len || (n < req->len && eof)) {
+            req->actual_len = n;
+            err = ESP_OK;
+        } else {
+            err = ESP_FAIL;
+        }
+        break;
+    }
+    case STORAGE_OP_FS_DELETE:
+        err = (remove(req->path) == 0) ? ESP_OK : ESP_ERR_NOT_FOUND;
+        break;
+    case STORAGE_OP_FS_SIZE: {
+        struct stat st;
+        if (stat(req->path, &st) == 0) {
+            req->actual_len = (size_t)st.st_size;
+            err = ESP_OK;
+        } else {
+            err = ESP_ERR_NOT_FOUND;
+        }
+        break;
+    }
+    default:
+        err = ESP_ERR_INVALID_ARG;
+        break;
+    }
+    req->result = err;
+}
+
+static esp_err_t storage_fs_init(void)
+{
+    /* 首次挂载自动格式化（分区全新无文件系统时 FORMAT_IF_MOUNT_FAILED） */
+    esp_vfs_littlefs_conf_t conf = {
+        .base_path = STORAGE_FS_MOUNT,
+        .partition_label = STORAGE_FS_PARTITION,
+        .format_if_mount_failed = true,
+        .dont_mount = false,
+    };
+    esp_err_t err = esp_vfs_littlefs_register(&conf);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "littlefs mount failed (%s), partition '%s' unusable",
+                 esp_err_to_name(err), STORAGE_FS_PARTITION);
+        return err;
+    }
+
+    size_t total = 0, used = 0;
+    if (esp_littlefs_info(STORAGE_FS_PARTITION, &total, &used) == ESP_OK) {
+        ESP_LOGI(TAG, "littlefs mounted at %s: total %u KB, used %u B",
+                 STORAGE_FS_MOUNT, (unsigned)(total / 1024), (unsigned)used);
+    }
+    return ESP_OK;
+}
+
 static void storage_complete_request(storage_request_t *req)
 {
     if (req->done == NULL) {
@@ -184,6 +276,13 @@ static void storage_task(void *arg)
     } else {
         ESP_LOGE(TAG, "nvs init failed: %s", esp_err_to_name(s_init_err));
     }
+
+    /* LittleFS 挂载放在 give s_init_done 之前:app_storage_init() 返回时
+     * NVS 与 FS 就绪状态同时确定,调用方不存在"init 已返回但 FS 未就绪"窗口。
+     * 挂载失败不阻断 NVS 服务:FS 接口返回 INVALID_STATE,应用按
+     * "无大文件存储"降级运行（JS 资源缺失仅影响扩展功能）。 */
+    s_fs_ready = (storage_fs_init() == ESP_OK);
+
     xSemaphoreGive(s_init_done);
 
     for (;;) {
@@ -200,7 +299,18 @@ static void storage_task(void *arg)
             }
         }
 
-        storage_execute_nvs(req);
+        switch (req->op) {
+        case STORAGE_OP_FS_WRITE:
+        case STORAGE_OP_FS_READ:
+        case STORAGE_OP_FS_DELETE:
+        case STORAGE_OP_FS_SIZE:
+            if (s_fs_ready) storage_execute_fs(req);
+            else req->result = ESP_ERR_INVALID_STATE;
+            break;
+        default:
+            storage_execute_nvs(req);
+            break;
+        }
         storage_complete_request(req);
     }
 }
@@ -319,6 +429,182 @@ esp_err_t app_storage_nvs_erase_key(const char *ns, const char *key)
                                                    ns, key, 0, true);
     if (req == NULL) return ESP_ERR_NO_MEM;
     return storage_submit(req);
+}
+
+/* ---- LittleFS 大文件接口（2026-12-03 第二阶段）----
+ * 语义与 NVS 接口同构:同步、超时 5s、数据入队前拷内部 RAM。
+ * 路径以 "/store/" 开头（唯一合法前缀,接口内部校验）。 */
+
+static esp_err_t storage_fs_validate_path(const char *path)
+{
+    if (path == NULL) return ESP_ERR_INVALID_ARG;
+    const size_t n = strnlen(path, STORAGE_FS_PATH_MAX);
+    if (n == 0 || n >= STORAGE_FS_PATH_MAX) return ESP_ERR_INVALID_ARG;
+    if (strncmp(path, STORAGE_FS_MOUNT "/", sizeof(STORAGE_FS_MOUNT)) != 0) {
+        return ESP_ERR_INVALID_ARG;   /* 只准走 /store/ 前缀 */
+    }
+    return ESP_OK;
+}
+
+static storage_request_t *storage_fs_request_alloc(storage_op_t op,
+                                                   const char *path,
+                                                   size_t buf_len, bool sync)
+{
+    storage_request_t *req = heap_caps_calloc(1, sizeof(*req),
+                                              MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (req == NULL) return NULL;
+    req->op = op;
+    req->len = buf_len;
+    req->result = ESP_ERR_INVALID_STATE;
+    strlcpy(req->path, path, sizeof(req->path));
+    if (buf_len > 0) {
+        req->buf = heap_caps_malloc(buf_len, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (req->buf == NULL) {
+            storage_request_free(req);
+            return NULL;
+        }
+    }
+    if (sync) {
+        req->done = xSemaphoreCreateBinary();
+        if (req->done == NULL) {
+            storage_request_free(req);
+            return NULL;
+        }
+    }
+    return req;
+}
+
+/* FS 请求提交:与 storage_submit 同构,ready 判定换成 FS 的 */
+static esp_err_t storage_fs_submit(storage_request_t *req)
+{
+    if (!s_fs_ready || s_queue == NULL) {
+        storage_request_free(req);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xQueueSend(s_queue, &req, pdMS_TO_TICKS(APP_STORAGE_NVS_TIMEOUT_MS)) != pdTRUE) {
+        storage_request_free(req);
+        return ESP_ERR_TIMEOUT;
+    }
+    if (req->done == NULL) return ESP_OK;
+
+    const BaseType_t signaled = xSemaphoreTake(req->done,
+                                               pdMS_TO_TICKS(APP_STORAGE_NVS_TIMEOUT_MS));
+    xSemaphoreTake(s_state_lock, portMAX_DELAY);
+    if (signaled != pdTRUE && !req->completed) {
+        req->abandoned = true;
+        xSemaphoreGive(s_state_lock);
+        return ESP_ERR_TIMEOUT;
+    }
+    esp_err_t err = req->result;
+    xSemaphoreGive(s_state_lock);
+    storage_request_free(req);
+    return err;
+}
+
+esp_err_t app_storage_file_write(const char *path, const void *data, size_t len)
+{
+    esp_err_t err = storage_fs_validate_path(path);
+    if (err != ESP_OK) return err;
+    if (data == NULL || len == 0 || len > APP_STORAGE_FILE_MAX_RW) {
+        return len > APP_STORAGE_FILE_MAX_RW ? ESP_ERR_INVALID_SIZE : ESP_ERR_INVALID_ARG;
+    }
+
+    storage_request_t *req = storage_fs_request_alloc(STORAGE_OP_FS_WRITE,
+                                                      path, len, true);
+    if (req == NULL) return ESP_ERR_NO_MEM;
+    memcpy(req->buf, data, len);   /* PSRAM 数据不直接进 flash 驱动（契约①③） */
+    return storage_fs_submit(req);
+}
+
+esp_err_t app_storage_file_read(const char *path, void *out, size_t *len)
+{
+    esp_err_t err = storage_fs_validate_path(path);
+    if (err != ESP_OK) return err;
+    if (out == NULL || len == NULL || *len == 0 || *len > APP_STORAGE_FILE_MAX_RW) {
+        return (*len > APP_STORAGE_FILE_MAX_RW) ? ESP_ERR_INVALID_SIZE : ESP_ERR_INVALID_ARG;
+    }
+    const size_t capacity = *len;
+
+    storage_request_t *req = storage_fs_request_alloc(STORAGE_OP_FS_READ,
+                                                      path, capacity, true);
+    if (req == NULL) return ESP_ERR_NO_MEM;
+
+    if (!s_fs_ready || s_queue == NULL) {
+        storage_request_free(req);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xQueueSend(s_queue, &req, pdMS_TO_TICKS(APP_STORAGE_NVS_TIMEOUT_MS)) != pdTRUE) {
+        storage_request_free(req);
+        return ESP_ERR_TIMEOUT;
+    }
+
+    const BaseType_t signaled = xSemaphoreTake(req->done,
+                                               pdMS_TO_TICKS(APP_STORAGE_NVS_TIMEOUT_MS));
+    xSemaphoreTake(s_state_lock, portMAX_DELAY);
+    if (signaled != pdTRUE && !req->completed) {
+        req->abandoned = true;
+        xSemaphoreGive(s_state_lock);
+        return ESP_ERR_TIMEOUT;
+    }
+
+    err = req->result;
+    *len = req->actual_len;
+    if (err == ESP_OK) {
+        if (req->actual_len > capacity) {
+            err = ESP_ERR_INVALID_SIZE;
+        } else {
+            memcpy(out, req->buf, req->actual_len);
+        }
+    }
+    xSemaphoreGive(s_state_lock);
+    storage_request_free(req);
+    return err;
+}
+
+esp_err_t app_storage_file_delete(const char *path)
+{
+    esp_err_t err = storage_fs_validate_path(path);
+    if (err != ESP_OK) return err;
+
+    storage_request_t *req = storage_fs_request_alloc(STORAGE_OP_FS_DELETE,
+                                                      path, 0, true);
+    if (req == NULL) return ESP_ERR_NO_MEM;
+    return storage_fs_submit(req);
+}
+
+esp_err_t app_storage_file_size(const char *path, size_t *size)
+{
+    esp_err_t err = storage_fs_validate_path(path);
+    if (err != ESP_OK) return err;
+    if (size == NULL) return ESP_ERR_INVALID_ARG;
+
+    storage_request_t *req = storage_fs_request_alloc(STORAGE_OP_FS_SIZE,
+                                                      path, 0, true);
+    if (req == NULL) return ESP_ERR_NO_MEM;
+
+    if (!s_fs_ready || s_queue == NULL) {
+        storage_request_free(req);
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xQueueSend(s_queue, &req, pdMS_TO_TICKS(APP_STORAGE_NVS_TIMEOUT_MS)) != pdTRUE) {
+        storage_request_free(req);
+        return ESP_ERR_TIMEOUT;
+    }
+
+    const BaseType_t signaled = xSemaphoreTake(req->done,
+                                               pdMS_TO_TICKS(APP_STORAGE_NVS_TIMEOUT_MS));
+    xSemaphoreTake(s_state_lock, portMAX_DELAY);
+    if (signaled != pdTRUE && !req->completed) {
+        req->abandoned = true;
+        xSemaphoreGive(s_state_lock);
+        return ESP_ERR_TIMEOUT;
+    }
+
+    err = req->result;
+    if (err == ESP_OK) *size = req->actual_len;
+    xSemaphoreGive(s_state_lock);
+    storage_request_free(req);
+    return err;
 }
 
 esp_err_t app_storage_init(void)

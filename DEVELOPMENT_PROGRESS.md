@@ -726,6 +726,14 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
   3. **"屏恢复正常"的判据只能是用户的眼睛,不是串口日志**。日志滚着"颜色循环中"但背光反了照样全黑;固件日志正常 ≠ 设备正常。此判据规则与背光宏语义（`LCD_PWM_MODE_*` 是"砍掉量",砍 255=全暗,用前必查宏的数学含义）一并入 PROJECT_MEMORY #57。
 - 整改:恢复/实验类固件的收尾序列里加"屏 init 重放+纯色自检"步骤模板;显示类结论一律以目视验收为准,日志只做辅助。
 
+**十四、LittleFS 大文件接口落地验收记录（2026-12-03 午后,存储第二阶段,代码已入正式固件）**
+
+- 范围:①`partitions.csv` 加 storage 分区（data/littlefs,**3M @ 0xC10000** 显式 offset——按架构 §7.4 2026-12-01 拍板布局落地:factory 保 8M、0x810000~0xC10000 预留 4M 供将来 factory 扩 12M 不动 storage、尾部 960K 机动）;②`main/idf_component.yml` 加 `joltwallet/littlefs ^1.23.1`（组件注册表现行版,IDF5.5 支持,managed_components 拉取）;③`app_storage.c/.h` 扩展 LittleFS 接口——**VFS 挂载点 `/store`,全部 FS 操作仍经 storage_task（内部 RAM 栈,flash 纪律不破）**:同步 `file_write`（整文件覆盖,w+b）/`file_read`（按容量读回,实际长度写回）/`file_delete`/`file_size`,语义与 NVS 接口同构（5s 超时/超时后不得假定未写/数据入队前拷内部 RAM,调用方缓冲可 PSRAM,契约①③）;单次载荷上限 `APP_STORAGE_FILE_MAX_RW=512KB`,更大由调用方分块;路径强校验 `/store/` 前缀;④CMake REQUIRES 加 `joltwallet__littlefs`。
+- 关键时序修正（构建插曲）:第一版 LittleFS 挂载在 `s_init_done` give **之后**——`app_storage_init()` 返回与 FS 就绪之间存在窗口,自测插在窗口里全部 INVALID_STATE。修正:**挂载挪到 give 之前**,init 返回时 NVS+FS 就绪状态同时确定。挂载失败不阻断 NVS（FS 接口降级 INVALID_STATE,应用按"无大文件存储"运行,JS 资源缺失仅影响扩展功能）。
+- 上板（COM9,临时自测 write→size→read 回比对→delete→size,验完即撤）:五判据 **ALL PASS**（写 8192→size 8192→读回 8192 逐字节 OK→删除→再查 NOT_FOUND）;`littlefs mounted at /store: total 3072 KB`;首次烧录自动格式化成功;闹钟引擎/WiFi/堆水位零异常。自测撤除后正式固件重建重烧 bin `0x2d6ce0`。
+- **内存代价实测:仅 ~1.7KB**（before-init 129,811→128,107）——LittleFS 元数据+VFS 注册的内部 RAM 开销,远低于预估;JS/大文件存储已就绪,语音预算不受影响。bin 增量 +53KB（0x2ce0d0→0x2d6ce0,LittleFS 组件+接口代码）。
+- 语义注记:`format_if_mount_failed=true`——分区无文件系统时自动格式化（首次上板即此路径）;未来 factory 扩 12M 时 storage 起址不变,无重格式化风险（§7.4 设计兑现）。
+
 ---
 
 ## 7. 开发规范
@@ -766,6 +774,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 | 日期 | 变更内容 |
 |------|----------|
+| 2026-12-03 | **LittleFS 大文件接口落地（§6.9 十四,存储第二阶段收官）**：partitions.csv 加 storage 分区（3M @ 0xC10000,架构 §7.4 布局兑现）;`joltwallet/littlefs ^1.23.1` 依赖引入;`app_storage` 扩展 `/store` VFS 大文件接口（write/read/delete/size,全经 storage_task 内部栈,flash 纪律不破,单次上限 512KB）;挂载时序修正（init 返回=NVS+FS 双就绪,消除窗口）;上板自测五判据 ALL PASS;**内存代价实测仅 ~1.7KB**;bin `0x2d6ce0`（+53KB）。JS 脚本/静态资源/相册的板载存储就绪 |
 | 2026-12-03 | **屏幕异常事故与恢复（§6.9 十三）**：RASET 实验把屏 Gamma 打花（竖纹）→ 恢复 v1 部分见效 → v2 拼凑 Deep Standby 进入序列（手册未给字节）把屏挂进深度待机 → 叠加背光宏用反+复位方式用错两轮误导 → **整板断电救回,屏正常**。四条铁律入 PROJECT_MEMORY #57（实验收尾带恢复/手册没给不拼凑/目视为准/宏含义必查）。最终用户确认正常显示,板上正式固件 `0x2ce0d0` |
 | 2026-12-03 | **RASET 六轮实验复盘（§6.9 十二,悬而未决）**：官方手册 V0.5（乐鑫镜像）P21 标注 RASET/PTLAR 支持 QSPI;乐鑫 issue #666 官方"欢迎实验反馈"。裸屏实验 v1~v6 拿不到干净判据:RAMRD/RAMRDC 读回全 FF（rx_param 的 quad 读走单线屏不响应,手册读命令列不含 QSPI,#56）;视觉判据被显示异常污染。**结论悬而未决**——S1.7 旧结论置信度同步下降。重启前置:逻辑分析仪/厂商参考时序/DSPI 接口。手册 PDF 入库 tools/;教训 #55（异步 tx_color 与命令交错竞态,#API 返回 OK≠屏收到正确序列） |
 | 2026-12-03 | **修正:S3 无 PPA,2D-DMA 旋转卸载不可行（§6.9 待办区,教训 #54）**：此前口误"S3 有 2D-DMA 可硬件旋转"——查证 soc_caps:PPA 是 P4 外设,S3 的 AHB GDMA v1 纯搬运;S3 真有的是 JPEG 硬解码器（只帮图片解码不帮刷屏,独立优化线）。待办"2D-DMA 旋转卸载"划掉。教训:跨芯片外设能力必查 soc_caps,不能凭印象 |
