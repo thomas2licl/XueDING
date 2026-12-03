@@ -81,6 +81,7 @@
 | 50 | 12-02 | 公开头文件 `bsp_task.h` 只 include `task.h`,在 `main.c` 里先于 `FreeRTOS.h` 被引入 → 编译报 "include FreeRTOS.h must appear in source files before include task.h" | 公开头文件必须自给自足:include `task.h` 前先 include `FreeRTOS.h`,写在头文件里,不能依赖调用方的 include 顺序（与 #44"组件内新增头文件依赖同步声明"同族） | `components/bsp_common/bsp_task.h` |
 | 52 | 12-03 | 临时堆布局探针在 `heap_caps_walk` 回调里直接 `ESP_LOGI` → 开机循环 abort 于 `lock_init_generic`（newlib locks.c:77） | **walk 回调在堆锁内执行,禁止任何 printf/LOG**:printf 首次调用惰性初始化 newlib 锁要 malloc,持锁临界区内分配失败直接 abort。正确写法两段式——回调只把数据收集进静态数组,walk 返回后再统一打印 | 进度 §6.9 十一 |
 | 53 | 12-03 | swdraw 8KB 栈可搬,但创建代码在 vendor `managed_components/lvgl__lvgl/src/osal/lv_freertos.c`——改它,组件重装/LVGL 升级会**静默还原**补丁;权衡（混跑正确性已实证、代价仅 8KB）后暂缓 | 不搬时无维护风险;激活条件=语音实测差这 8K。届时打补丁纪律三件套:①头部 LocalLife 大注释;②升级/重装 LVGL 前必 grep `LocalLife patch` 锚点;③开机日志 `task 'swdraw' stack in PSRAM` 行为防回退标志。**通用教训:任何 managed_components 内的改动都要"锚点注释+升级前检查+运行时日志标志"三件套,否则补丁消失无感知** | 进度 §6.9 十一 |
+| 54 | 12-03 | 说"S3 有 2D-DMA 可硬件旋转"——查证后 S3 **没有 PPA**（旋转/缩放/混合加速器是 P4 外设,`esp_driver_ppa` 仅 P4 编入;S3 的 AHB GDMA v1 是纯搬运,2D memcpy 只加速矩形拷贝）;S3 真有的是 JPEG 硬解码器,只帮图片解码不帮刷屏 | **跨芯片外设能力不能凭印象:说"某芯片有某外设"之前必查 `components/soc/<chip>/include/soc/soc_caps.h`（或 build 后的 sdkconfig.h 无此配置项=芯片没有）**;同一代芯片外设差异很大（S3 vs P4 差了 PPA/MIPI-DSI 等） | 进度 §6.9 待办区修正 |
 
 ### WiFi / 内存挤压（2026-11-21 全天,9 轮战役终通）
 
