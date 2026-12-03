@@ -27,6 +27,7 @@
 #include "lcd_bl_pwm_bsp.h"
 #include "bsp_exio.h"
 #include "bsp_lcd.h"
+#include "bsp_task.h"
 
 static const char *TAG = "bsp_lcd";
 
@@ -62,6 +63,10 @@ static const char *TAG = "bsp_lcd";
 
 static SemaphoreHandle_t s_lvgl_mux = NULL;
 static SemaphoreHandle_t s_flush_done_sem = NULL;
+
+/* LVGL 主任务搬 PSRAM 栈（2026-12-03,省内存第④项;钉核变体保 core 0 不改调度）:
+ * TCB 静态留内部 .bss,栈 8KB 运行时从 PSRAM 分配 */
+static bsp_task_psram_mem_t s_lvgl_task_mem;
 static uint16_t *s_trans_buf = NULL;      /* tile 旋转中转缓冲 ×2（乒乓）,2026-11-21 起在 PSRAM;esp_lcd 发送时 SPI 驱动另在内部 RAM 开 22.5KB 临时块,见进度 §6.9 */
 static uint16_t *s_trans_buf2 = NULL;
 static esp_lcd_panel_handle_t s_panel = NULL;
@@ -320,6 +325,11 @@ static void bsp_lcd_tick_cb(void *arg)
 
 static void bsp_lcd_port_task(void *arg)
 {
+    /* 栈在 PSRAM（2026-12-03 搬栈,钉核 core 0 不变）:本任务不得调用任何走到
+     * flash 驱动的 API（NVS/分区/文件系统,读也不行）——写 flash 期间 PSRAM
+     * 不可访问。当前满足:NVS 读写已全改道内部栈的 storage_task,字体/开机图
+     * 为 cache 直读映射。ESP_LOG 走 UART,可用。 */
+
     /* S1.7：固定 10ms 周期轮询,不用 lv_timer_handler() 返回值做睡眠——
      * 本项目界面无持续动画,timer 空闲时 handler 返回值可达数百 ms,
      * 任务睡眠过长导致点击刷新帧被排队,体感一卡一卡。固定短周期轮询的
@@ -483,7 +493,9 @@ esp_err_t bsp_lcd_init(void)
     s_lvgl_mux = xSemaphoreCreateMutex();
     assert(s_lvgl_mux);
 
-    xTaskCreatePinnedToCore(bsp_lcd_port_task, "LVGL", LVGL_TASK_STACK_SIZE, NULL, LVGL_TASK_PRIORITY, NULL, LVGL_TASK_CORE);
+    bsp_task_create_psram_stack_pinned(bsp_lcd_port_task, "LVGL", LVGL_TASK_STACK_SIZE,
+                                       NULL, LVGL_TASK_PRIORITY, LVGL_TASK_CORE,
+                                       &s_lvgl_task_mem);
 
     ESP_LOGI(TAG, "bsp_lcd init done");
     return ESP_OK;

@@ -688,6 +688,25 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - 让连续块变大的三档手段:①**先看布局**——临时探针 `heap_caps_print_heap_info(MALLOC_CAP_INTERNAL)` 打印各空闲块地址+大小,一眼看出谁隔开了谁,不猜;②**顺序设计**（#27 的延伸）——永久大块先分配挤前部、临时块后分配落尾部,释放后在尾部合并成整块（如 `net_init` 4K 临时栈改静态或更晚创建）,零风险、收益几 K~十几 K 看布局;③**预留占位**——启动早期（WiFi init 前）从内部堆 `malloc` 攥住一大块,各模块初始化完再释放,ESP-SR 上场即有整块;最有效也最 hacky,闭源 ESP-SR 不能指定堆,这是唯一能给它留整块的办法。
 - **明日（2026-12-03）计划**:搬 LVGL 主任务栈 → 上板看 flush perf;**同一次烧录顺带打堆布局探针**,拿真实地址再决定是否动启动顺序或上占位;swdraw 最后。
 
+**十一、LVGL 主任务搬 PSRAM 栈（钉核保持）验收记录（2026-12-03,代码已入正式固件）**
+
+- 范围:`bsp_task.h/.c` 新增**钉核变体** `bsp_task_create_psram_stack_pinned()`——`xTaskCreateStaticPinnedToCore` 创建、PSRAM 失败回退 `xTaskCreatePinnedToCore`（回退也保核参数,不改变调度行为）;`bsp_lcd.c` LVGL 任务创建改走该变体（`LVGL_TASK_CORE`=0 保持钉核,栈 8KB 进 PSRAM）,任务体头注释补零 flash 红线;`bsp_lcd` CMake 已有 `bsp_common` 依赖,未动。**为什么必须钉核变体而不能套不钉核版:LVGL 原是 `xTaskCreatePinnedToCore(core 0)`,直接套不钉核 helper 会顺手丢掉钉核语义——将来 ESP-SR 语音推理上 core 1 时 LVGL 可被调度器放上 core 1 与之抢核,界面卡顿且难排查（架构 §5 双核分工）。搬栈不改调度,一次只动一个变量。**
+- 上板（COM9,临时堆布局探针,量完即撤;WiFi 未连热点,与 12-02 基线同环境）:
+
+| 项 | 12-02 基线（未搬 LVGL） | 12-03 搬后 | 差 |
+|---|---|---|---|
+| `heap[before-init]` | 120,211 | **129,603** | **+9,392**（8,192 栈本体+对齐） |
+| `heap[after-init]`（WiFi 扣完） | 96,679 | 106,071 | +9,392 |
+| 开机最低水位 | 94,623 | 104,015 | +9,392 |
+| flush perf | avg 39~40 / max 41~42ms | avg 39~40 / max 41~42ms | **同级,渲染热路径落 PSRAM 无感知** |
+
+  确认行 `task 'LVGL' stack in PSRAM (8192 B @ 0x3c301ea4, core 0)`;稳态四栈合计在 PSRAM（LVGL 8K+slow_tick 3K+motion 3K+pwr_key 2K=16K）;零 Guru/assert/复位;闹钟 1 enabled、触摸计数正常。
+- **堆布局探针结论（实测推翻 12-02 预测）**:WiFi init 前内部空闲共 6 块——15,956 / 7,780(RTC) / 12 / 32,024 / 12 / **94,548 @ 0x3fcd25b8**。最大连续块 **48K→94.5K,接近翻倍**,LVGL 栈腾出的 8K 洞与尾部大块**合并了**（12-02 预测"洞不相邻、未必变大"不成立）;129.6K 空闲中整块占 73%。§6.9 十的三档手段（顺序设计/预留占位）暂不需要,语音引入时再复测。
+- 探针踩坑记（PROJECT_MEMORY #52）:第一版探针在 `heap_caps_walk` 回调里直接 `ESP_LOGI` → 开机循环 abort。根因:walk 持堆锁执行回调,printf 惰性初始化 newlib 锁要 malloc,持锁临界区内分配失败→abort。**walk 回调里只准收集到静态数组,walk 结束后再打印。**改两段式后一次通过。
+- 探针已撤、正式固件重建重烧:bin `0x2ce0d0`,启动零 `heap_probe` 行,`before-init=129,811` 同口径,板上固件与仓库一致。
+- **余下可搬:仅 swdraw 8KB**（vendor `lv_freertos.c` 的 `xTaskCreate`,需带 LocalLife 注释的补丁,单独一轮）。IDF 系统任务栈（sys_evt/esp_timer/ipc/idle 约 13.3K）由 IDF 动态创建,不可搬。
+- 待用户确认:今日启动日志 `alarm engine ready (1 enabled)`——12-02 删除测试闹钟后为 0,疑为用户自加,非本轮改动引入（本轮未触碰 app_alarm/NVS 写路径）。
+
 ---
 
 ## 7. 开发规范
@@ -728,6 +747,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 | 日期 | 变更内容 |
 |------|----------|
+| 2026-12-03 | **LVGL 主任务搬 PSRAM 栈,钉核保持（§6.9 十一）**：`bsp_task` 新增钉核变体 `bsp_task_create_psram_stack_pinned`（回退也保核）,`bsp_lcd.c` LVGL 任务（8KB,core 0）改走它——搬栈不改调度,防将来语音上 core 1 与 LVGL 抢核。上板:稳态 +9,392B（before-init 120,211→129,603）,flush perf 39~40ms 同级,零异常。堆布局探针（量完即撤）:最大连续块 **48K→94.5K 翻倍**,LVGL 栈洞与尾部大块合并,推翻 12-02"洞不相邻"预测,三档手段暂不需要。探针踩坑 #52:heap_caps_walk 回调里 printf→持锁内 malloc 失败→abort,改先收集后打印。撤探针重建重烧 bin `0x2ce0d0`。余下仅 swdraw 8K 可搬 |
 | 2026-12-02 | **内存后续讨论备忘入档（§6.9 十,纯文档无代码）**:搬 LVGL 主任务+swdraw 后稳态内部空闲约 130KB 的预算、语音占用粗算（90~120K,够用不宽裕）、最大连续块被永久块切碎的机制（当前 114K 空闲整块仅 48K,搬走两栈的洞不相邻）、三档手段（布局探针/顺序设计/预留占位）;明日计划=搬 LVGL 栈+同次打堆布局探针。§6.2 待办补指向 |
 | 2026-12-02 | **闹钟列表变更通知修复（用户报:增删闹钟后时钟卡"🔔 下一条闹钟"要等一会才更新）**：根因为既有设计——时钟卡（`ui_home_cards.c` `card_clock_refresh`）与主页 v1（`app_ui.c` home_timer）为省重绘按"分钟跳变才重算闹钟行",而 `app_alarm` 增删改不发任何通知,回主页卡片又不重建 → 最长滞后到下一分钟（0~59s 随机,恰跨分钟则"立即"）;与同日搬栈无关。**修法（用户定:用优雅方式）**:事件表补 `LL_EV_ALARM_CHANGED`（无载荷）,`app_alarm` add/remove/update 与 fire 单次自删处广播;`app_ui` 新增 `on_alarm_changed` 回调**只置脏标志**（v2 经 `home_cards_set_alarm_dirty()`,v1 复位文件级 `s_v1_last_min`）,真正重读仍在各自 1s timer（LVGL 任务锁内）做——不持锁不碰 LVGL,规避 sys_evt 栈余量 660B 与锁不可重入（#36）;时钟卡 refresh 见脏即复位 `c_last_min`,≤1s 更新。备选"seq 轮询"被否:事件让 app_alarm 契约完整,将来语音/提醒改闹钟任何订阅者受益。上板（COM9）:用户 6 次增删,日志 6 条 `alarm list changed` 与 `ui_alarms` 增删行同时间戳,用户目视回主页 ≤1s 更新 ✓,零 Guru/assert;板上闹钟已清空。bin `0x2cdf70`。PROJECT_MEMORY 新增 #51;架构 §4 事件表/UI 跟踪 §6 同步。顺带发现并改正 `app_event.h`"在调用者上下文同步分发"注释（实现为 esp_event_post 异步投递到 sys_evt 任务） |
 | 2026-12-02 | **任务栈搬 PSRAM 第一步落地（省内存第④项,§6.9 九）**：新建公共 helper `components/bsp_common/bsp_task.c/.h`——栈 `heap_caps_malloc(MALLOC_CAP_SPIRAM)`、TCB 静态内部 RAM、`xTaskCreateStatic` 不钉核、PSRAM 失败回退内部栈不 abort,头注释写死零 flash 红线;`main.c` slow_tick 3K / `app_motion.c` motion 3K / `app_power.c` pwr_key 2K 三处改走 helper,app_motion/app_power CMake 加 bsp_common 依赖。上板（临时探针挂 slow_tick 前 10 拍,量完即撤）:稳态内部堆 105,671→**113,907**（+8,236B）、最大连续块 43,008→49,152、PSRAM −8,204;三行 `stack in PSRAM @0x3c30…`;flush perf 39~40ms 同级;用户验收翻转/时钟 ✓。顺带校准 storage_task 净开销≈4.8KB（12-01 110,443 − 今日基线 105,671）,§6.9 五挂账销账。构建插曲:头文件须自给自足先 include FreeRTOS.h（PROJECT_MEMORY #50）。探针已撤、还原 bin `0x2cdec0`（随后与闹钟修复合并烧录为 `0x2cdf70`）。余 LVGL 主任务 8K/swdraw 8K 未搬;IDF 系统任务 ~13.3KB 不可搬。文档同步:进度 §6.2/§6.9 三/九/本节,PROJECT_MEMORY 总账/#38/#50/§1a,架构头部/组件树/§4/§5 任务表/11-28 注;另更正架构 §5 任务表 slow_tick/motion 核列"1/0"→"任一核（不钉核）"——实现为 `xTaskCreate`/`xTaskCreateStatic` 不钉核,11-21 合并时起的文档偏差,纯更正不升版本。**收工自查（逐文档）**:进度 §6.8"现有任务栈全部在内部 RAM/没有 xTaskCreateStatic"现状句按实补注、§5 #11 与 §6.1③ 补第④项余量、§6.9 可省项表任务栈行标落地;架构 §5 `ui_task` 优先级 4→2（实现值）、`alarm_tick`/`batt_task` 两行设计稿残留加删除线并入 slow_tick;代码注释"淡入 150ms"→"滑动切换 160ms"两处（`app_ui.c`/`ui_home_cards.h`,11-23 文档对齐时漏改）、`ui_home_cards.h`/`app_alarm.h` 头注释补新路径——代码改动均纯注释,bin 不变 |

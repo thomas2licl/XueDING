@@ -30,6 +30,15 @@ BaseType_t bsp_task_create_psram_stack(TaskFunction_t fn, const char *name,
                                        const uint32_t stack_bytes, void *arg,
                                        UBaseType_t prio, bsp_task_psram_mem_t *mem);
 
+/* 钉核变体（2026-12-03,搬 LVGL 主任务用）：与上同名语义,但任务固定在 core 上运行。
+ * PSRAM 失败回退 xTaskCreatePinnedToCore（保核参数,非不钉核）——回退也不改变调度行为。
+ * 用于原本就是 xTaskCreatePinnedToCore 创建的任务（如 LVGL 主任务钉 core 0）:
+ * 搬栈不改调度,将来语音推理上 core 1 时不与之抢核（架构 §5 双核分工）。 */
+BaseType_t bsp_task_create_psram_stack_pinned(TaskFunction_t fn, const char *name,
+                                              const uint32_t stack_bytes, void *arg,
+                                              UBaseType_t prio, BaseType_t core,
+                                              bsp_task_psram_mem_t *mem);
+
 #ifdef __cplusplus
 }
 #endif
