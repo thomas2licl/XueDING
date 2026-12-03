@@ -50,6 +50,7 @@ static lv_obj_t *s_date_label;     /* 2026-11-18 */
 static lv_obj_t *s_wday_label;     /* WED  🔔n */
 static lv_obj_t *s_batt_label;     /* 电池 */
 static lv_obj_t *s_alarm_banner;   /* 响铃横幅（top layer,全页面可见;默认隐藏） */
+static lv_obj_t *s_nightlight;     /* 小夜灯整屏白层（top layer,默认隐藏;U6 按键触发） */
 static lv_timer_t *s_home_timer;   /* 1s 刷新（导航 on_hide 挂起/on_show 恢复） */
 
 static uint8_t s_last_sec = 0xFF;
@@ -182,6 +183,45 @@ static void banner_timer_cb(lv_timer_t *t)
     banner_poll();
 }
 
+/* 小夜灯整屏白层（U6,2026-12-03 用户定:BOOT 键长按 2s 开关,取消夜灯页）。
+ * 挂 top layer 且建在响铃横幅之前——横幅在其上,响铃时仍可见可停;页点在其下,被盖住无妨。
+ * 白层可点击（无回调）:吃掉触摸,底下页面不会被盲操作;关灯只靠按键。
+ * 提示跟着 BOOT 键的物理位置走:USB 朝右（ROTATION_270）时键在屏右上方 → 提示右上角、"长按关闭 ︿"
+ * （箭头在右,向上）;掉头后键在左下方 → 提示左下角、"﹀ 长按关闭"（箭头在左,向下）（2026-12-03 用户定）。
+ * 深色字压白底。 */
+static lv_obj_t *s_nightlight_hint;
+
+static void nightlight_hint_place(void)
+{
+    if (s_nightlight_hint == NULL) return;
+    const bool usb_right = (bsp_lcd_get_rotation() == LV_DISPLAY_ROTATION_270);
+    lv_label_set_text(s_nightlight_hint, usb_right ? "长按关闭 " LV_SYMBOL_UP
+                                                    : LV_SYMBOL_DOWN " 长按关闭");
+    lv_obj_align(s_nightlight_hint, usb_right ? LV_ALIGN_TOP_RIGHT : LV_ALIGN_BOTTOM_LEFT,
+                 usb_right ? -16 : 16, usb_right ? 10 : -10);
+}
+
+static void nightlight_layer_create(void)
+{
+    s_nightlight = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_nightlight, 640, 172);
+    lv_obj_set_pos(s_nightlight, 0, 0);
+    lv_obj_set_style_bg_color(s_nightlight, lv_color_white(), 0);
+    lv_obj_set_style_border_width(s_nightlight, 0, 0);
+    lv_obj_set_style_radius(s_nightlight, 0, 0);
+    lv_obj_clear_flag(s_nightlight, LV_OBJ_FLAG_SCROLLABLE);
+    /* 打拖动归属标:白层上横滑不走 indev 级手势翻页（否则页面在白层底下悄悄翻,关灯后已换页）——
+     * 对象级触摸靠"可点击+无回调"被吃掉,indev 级 GESTURE 不经对象查找,须单独挡 */
+    ui_gesture_owner_mark(s_nightlight);
+
+    s_nightlight_hint = lv_label_create(s_nightlight);
+    lv_obj_set_style_text_font(s_nightlight_hint, &noto_sans_sc_24, 0);
+    lv_obj_set_style_text_color(s_nightlight_hint, lv_color_hex(0x626D7B), 0);
+    nightlight_hint_place();
+
+    lv_obj_add_flag(s_nightlight, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void banner_create_top(void)
 {
     s_alarm_banner = lv_obj_create(lv_layer_top());
@@ -241,6 +281,11 @@ static void on_orientation(void *arg, esp_event_base_t base, int32_t id, void *d
 {
     LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id);
     ESP_LOGI(TAG, "event bus OK: ORIENTATION -> %d", *(int *)data);
+    /* 小夜灯提示跟着 BOOT 键物理位置换边（旋 180° 后键从右上变左下） */
+    if (bsp_lcd_lock(200)) {
+        nightlight_hint_place();
+        bsp_lcd_unlock();
+    }
 }
 
 /* WiFi 连接状态（app_net 发）→ 时钟卡状态行图标（持锁调卡片钩子） */
@@ -268,6 +313,18 @@ static void on_alarm_fired(void *arg, esp_event_base_t base, int32_t id, void *d
         lv_obj_clear_flag(s_alarm_banner, LV_OBJ_FLAG_HIDDEN);
         bsp_lcd_unlock();
     }
+}
+
+/* 小夜灯开/关（app_power NIGHTLIGHT_STATE,bool）:持锁挂/收白层;背光由 app_power 自己切 */
+static void on_nightlight(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id);
+    const bool on = *(const bool *)data;
+    if (s_nightlight != NULL && bsp_lcd_lock(200)) {
+        (on ? lv_obj_clear_flag : lv_obj_add_flag)(s_nightlight, LV_OBJ_FLAG_HIDDEN);
+        bsp_lcd_unlock();
+    }
+    ESP_LOGI(TAG, "nightlight layer %s", on ? "shown" : "hidden");
 }
 
 /* 闹钟列表变更（app_alarm 增删改/单次触发自删时发）:只置脏标志——v2 时钟卡经钩子、
@@ -347,14 +404,13 @@ static void home_on_show(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 一级页面表（UI 跟踪 §1 顺序,2026-12-03 定稿 8 页:闹钟管理迁入设置页 U7;
- * 占位页随 U8~U11 逐页替换为真页面）                                      */
+/* 一级页面表（UI 跟踪 §1 顺序;2026-12-03 两改:闹钟迁入设置页 U7 → 8 页;
+ * 同日 U6 取消夜灯页（改 BOOT 键长按触发小夜灯）→ 7 页。占位页随 U8~U11 逐页替换） */
 /* ------------------------------------------------------------------ */
 static lv_obj_t *ph_weather(void)  { return app_ui_nav_placeholder("天气",  LV_SYMBOL_GPS); }
 static lv_obj_t *ph_reminders(void){ return app_ui_nav_placeholder("提醒",   LV_SYMBOL_LIST); }
 static lv_obj_t *ph_sound(void)    { return app_ui_nav_placeholder("声音",   LV_SYMBOL_AUDIO); }
 static lv_obj_t *ph_photos(void)   { return app_ui_nav_placeholder("相册",   LV_SYMBOL_IMAGE); }
-static lv_obj_t *ph_nightlight(void){ return app_ui_nav_placeholder("夜灯",  LV_SYMBOL_EYE_OPEN); }
 
 /* 主页样式三件套表（U12 夜间模式整套切换;当前挂日间 v2,v1 保持编译引用不删） */
 #define HOME_STYLE_DAY     0
@@ -378,14 +434,14 @@ static const ui_page_def_t k_pages[UI_PAGE_COUNT] = {
     { .name = "声音",  .create = ph_sound },
     { .name = "相册",  .create = ph_photos },
     { .name = "提醒",  .create = ph_reminders },
-    { .name = "夜灯",  .create = ph_nightlight },
-    { .name = "设置",  .create = ui_settings_create, .on_show = ui_settings_on_show },   /* U7:闹钟面板在内,新建闹钟为二级页 */
+    { .name = "设置",  .create = ui_settings_create, .on_show = ui_settings_on_show },   /* U7:闹钟面板在内,新建闹钟为二级页;夜灯页已取消（U6 按键触发） */
 };
 
 esp_err_t app_ui_init(void)
 {
     show_boot_logo();
-    app_ui_nav_init(k_pages, UI_PAGE_COUNT);   /* 建 8 页+页点+手势,瞬时进主页 */
+    app_ui_nav_init(k_pages, UI_PAGE_COUNT);   /* 建 7 页+页点+手势,瞬时进主页 */
+    nightlight_layer_create();                  /* 小夜灯白层:先于横幅建,横幅在其上 */
     banner_create_top();                        /* 响铃横幅挂 top layer + 常驻 1s 轮询 timer */
 
     app_event_subscribe(LL_EV_BATTERY_STATE, on_battery, NULL);
@@ -393,6 +449,7 @@ esp_err_t app_ui_init(void)
     app_event_subscribe(LL_EV_ALARM_FIRED, on_alarm_fired, NULL);
     app_event_subscribe(LL_EV_ALARM_CHANGED, on_alarm_changed, NULL);
     app_event_subscribe(LL_EV_NET_STATE, on_net_state, NULL);
+    app_event_subscribe(LL_EV_NIGHTLIGHT_STATE, on_nightlight, NULL);
 
     /* 初值同步（2026-11-26 真机踩坑）:WiFi 可能在界面建好前就已连上（开机日志
      * got ip 3.3s / UI ready 5.3s）,那次 NET_STATE 无人订阅即丢失,s_wifi_ok 永远

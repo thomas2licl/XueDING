@@ -26,7 +26,7 @@ extern "C" {
  *    即手指左滑→下一页用 MOVE_LEFT,右滑→上一页用 MOVE_RIGHT。
  *  - 调用方须已持 LVGL 锁（init/gesture 回调均在 LVGL 任务上下文）。 */
 
-#define UI_PAGE_COUNT       8       /* 页面顺序定稿见 UI 跟踪 §1（2026-12-03 闹钟迁入设置后 9→8）,占位页随功能逐页替换 */
+#define UI_PAGE_COUNT       7       /* 页面顺序定稿见 UI 跟踪 §1（2026-12-03 闹钟迁入设置 9→8;同日取消夜灯页 8→7,小夜灯改按键触发 U6）,占位页随功能逐页替换 */
 #define UI_NAV_ANIM_MS      280     /* 切页动画时长（200 匀速偏快无过程感,280+ease-out 真机定,2026-11-21） */
 #define UI_NAV_ANIM_BUSY_MS (UI_NAV_ANIM_MS + 50)  /* 动画窗口内忽略新手势 */
 

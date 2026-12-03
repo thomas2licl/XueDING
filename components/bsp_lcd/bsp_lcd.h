@@ -30,6 +30,9 @@ lv_display_rotation_t bsp_lcd_get_rotation(void);
  * 线性映射到该区间;lcd_bl_pwm_bsp 的 LCD_PWM_MODE_N=0xff−N 是"砍掉量"反写、易混——
  * 上层一律用本接口说百分比,不再直接碰 duty。纯 LEDC,不需要 LVGL 锁。 */
 void bsp_lcd_set_brightness(uint8_t pct);
+/* 背光拉到 PWM 极限（duty 0,硬件最亮,在 100% 标定点 30 之外）——小夜灯专用（2026-12-03 用户定）,
+ * 不是常规亮度档;恢复走 bsp_lcd_set_brightness */
+void bsp_lcd_set_brightness_max(void);
 
 /* 最近一次有效触摸的原始报文坐标（tx 沿 640 长边, ty 沿 172 短边）
  * S1.7 触摸映射校准诊断用,正式 UI 不依赖 */

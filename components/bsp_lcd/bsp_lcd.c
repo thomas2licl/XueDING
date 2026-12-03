@@ -399,6 +399,11 @@ void bsp_lcd_set_brightness(uint8_t pct)
     setUpduty((uint16_t)duty);
 }
 
+void bsp_lcd_set_brightness_max(void)
+{
+    setUpduty(0);   /* PWM 极限（duty 0 = 硬件最亮）,越过标定区间的 30;小夜灯专用 */
+}
+
 lv_indev_t *bsp_lcd_get_touch_indev(void)
 {
     return s_touch_indev;

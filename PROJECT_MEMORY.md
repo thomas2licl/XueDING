@@ -58,6 +58,7 @@
 | 15 | 11-20 | canvas RGB565 直写网页色→错色（深色变蓝） | 逐像素写必须位域转换 |
 | 62 | 12-03 | 拖亮度滑条翻页（U12a.4 真机,两轮定位）:①LVGL 9 给**一切带父对象的对象默认置 `GESTURE_BUBBLE`**（lv_obj.c 构造函数 `if(parent) flags|=GESTURE_BUBBLE`）,`indev_gesture` 沿父链冒到 screen 才发 indev 级事件——**indev 级 GESTURE 的 event param 永远是 screen,不是手指按的对象**（诊断日志:active=slider 而 param=设置页 screen）;②无 `PRESS_LOCK` 的对象 LVGL **每次读点都重新查找手指下的对象**,手指抖出 10px 高的滑条 → 按下对象变面板容器（滑条收 PRESS_LOST 停止跟随,手势目标也无标） | 判"手势起于谁"用 `lv_indev_get_active_obj()`（=indev 处理中的当前对象）,不用 param;拖动归属控件（滑条/滚轮）必调 `ui_gesture_owner_mark()`=`USER_1` 标 + `PRESS_LOCK` 两件套（app_ui_nav.h 契约,nav 手势回调沿父链见标即 return）。§2 第 4 条"GESTURE 走 indev 级最干净"仍对,但目标判定要按本条 | app_ui_nav.c gesture_cb;app_ui_nav.h UI_FLAG_GESTURE_OWNER |
 | 63 | 12-03 | 显示面板三连坑:①滚轮选项串用 121B 静态缓冲 sprintf 拼 "00时…23时",按 ASCII 算 5B/项,实际"时"UTF-8 **3 字节**共 143B → 溢出 22B 踩坏相邻 .bss 指针,点"显示"即死机;②`lv_roller_set_visible_row_count()` 按**调用当时**的字体算高度,先算后换 16px 中文字体 → 盒子 32px 装不下两行,下半截被裁;③默认主题给滚轮套 `card` 样式（阴影+行距 6+内边距 10）,3 行实高 78px 超出面板被裁,"阴影只剩上半截" | ①运行时拼接的字符串缓冲按 UTF-8 字节数算,固定选项直接写字串常量;②滚轮先设字体/行距/边距再算高度,或 `lv_obj_set_height` 直接给;③塞进小面板的控件显式压掉主题的阴影/行距/内边距,不依赖默认值 | ui_panel_display.c make_roller |
+| 64 | 12-03 | 小夜灯改按键触发（U6）:BOOT 键=**GPIO0,板上唯一未用按键**,运行期普通输入（strapping 只在复位采样）,开机读高 ✓;整屏白层挂 top layer "吃掉触摸"=LVGL 按下对象查找的天然结果（sys→top→screen 层序,子对象倒序、先查孩子;对象带 CLICKABLE 且点在范围内才命中,命中即停,屏幕不再被查;HIDDEN 直接跳过）,白层只要**可点击+无回调**;横幅后建故在上、其"停止"按钮先被命中。**但 indev 级 GESTURE 不经对象查找**——白层上横滑仍会翻页（页面在白层底下悄悄翻,关灯后已换页）,复查发现,补打 `ui_gesture_owner_mark()` | **全屏遮挡层的两条纪律**:①对象级触摸靠"可点击+无回调"吃掉,但 indev 级事件（GESTURE/页点计时/活动通知）照发,要挡必须走手势契约;②建在需要保持可见的全局提示（响铃横幅）之前,z 序=创建序。app_ui.c nightlight_layer_create |
 
 ### 字体
 
@@ -194,12 +195,12 @@ LWIP_TCPIP_TASK_STACK_SIZE=2048     # 3072→2048
 | **WiFi=临时硬编码** | 当前 SSID/密码写死在 user_config.h（WIFI_TMP_*）,**只是对时临时方案**——正式配网（扫描/设置页/NVS 存储/SmartConfig 等）归 U8 天气阶段;用后即弃,勿在其上叠加正式功能 | 用户 2026-11-21 |
 | **公司电脑不留私人痕迹** | git 提交邮箱用 noreply 地址（历史已重写） | 项目惯例 |
 | **背光只走 `bsp_lcd_set_brightness(pct)`** | 亮度以 10~100% 为唯一口径,内部映射到实测 duty 30~155（#60）;任何模块不得直接 `setUpduty`/碰 `LCD_PWM_MODE_*` 宏——语义反直觉（低 duty=亮）,绕过封装=重现 #57 事故 | bsp_lcd.h;#57/#60 |
-| **拖动归属控件必调 `ui_gesture_owner_mark()`** | 滑条/滚轮/将来的旋钮等以拖动为主要交互的控件,创建时必调（= `GESTURE_OWNER` 标 + `PRESS_LOCK` 两件套,缺一不可）;少标 → 拖动翻页,少 PRESS_LOCK → 手指抖出控件即失联（#62） | app_ui_nav.h 契约;#62 |
+| **拖动归属控件必调 `ui_gesture_owner_mark()`** | 滑条/滚轮/将来的旋钮等以拖动为主要交互的控件,创建时必调（= `GESTURE_OWNER` 标 + `PRESS_LOCK` 两件套,缺一不可）;少标 → 拖动翻页,少 PRESS_LOCK → 手指抖出控件即失联（#62）。**top layer 全屏遮挡层（小夜灯白层）同样必打**——indev 级 GESTURE 不经对象查找,"可点击吃掉触摸"挡不住横滑翻页（#64） | app_ui_nav.h 契约;#62/#64 |
 | **PSRAM 栈任务零 flash 驱动接触** | 工作台（栈）在 PSRAM 的任务不得调用任何会走到 flash 驱动的 API,`esp_flash_*`、`esp_partition_*`、NVS、文件系统,**读也不行**;读写设置交给内部栈任务,其缓冲也须在内部 RAM。JS 方案脚本任务的硬约束。2026-11-27 实测:"别的任务写 flash"对它无害（只被暂停 ≤28ms）;自己调未测,按文档禁止。**2026-12-01 补:`app_storage` 已建 4KB 内部 RAM 栈的 `storage_task`（第一阶段 NVS）,调用方栈/数据可在 PSRAM,但交给 flash 驱动的缓冲经内部 RAM 中转,读回也在 Flash 操作完成后才拷回;`app_alarm` 已于 2026-12-02 完成改道(app 层直接 `nvs_*` 调用仅剩 `app_storage.c`）;LittleFS 大文件接口已于 2026-12-03 落地（进度 §6.9 十四）**。**2026-12-02 补:slow_tick/motion/pwr_key 栈已在 PSRAM（经 `bsp_common/bsp_task` helper,进度 §6.9 九）,三任务体注释已注明约束;今后搬任务栈一律用该 helper,红线写在其头注释里**。**2026-12-03 机制补全（用户追问后源码核实）:**读 flash 外设接口与写走同一暂停序列（`esp_flash_read` 同经 `start` → `spi_flash_disable_interrupts_caches_and_other_cpu` → `cache_hal_suspend(EXT_MEM, ALL)`——S3 上 flash XIP cache 与 PSRAM cache 同属 EXT_MEM,整体挂起）,故"读也禁"的依据更实。**真正机制=发起者/旁观者**:暂停序列要求发起任务在 cache 挂起后继续执行等待擦写完成——其栈若在 PSRAM 即撞死;而"正在读 XIP const 数据（开机图/字体）"的任务只会成为被暂停的旁观者（两核先停,任务不执行任何访存）,旁观安全。**XIP 读 const 数据合法的依据是"不发起",不是"读不触发暂停"——表述时勿混淆** | ESP-IDF 官方文档 External RAM·限制;进度 §6.8/§6.9 五/六/九/十四;IDF v5.5.4 源码 cache_utils.c/esp_flash_api.c/esp_cache_utils.c 行号存档 |
 
 ---
 
-## 2. LVGL 9.5 集成坑全表（22 条,项目内权威版本）
+## 2. LVGL 9.5 集成坑全表（23 条,项目内权威版本）
 
 改 LVGL 移植层/深度集成前必读；每条都经源码或真机实证：
 
@@ -225,6 +226,7 @@ LWIP_TCPIP_TASK_STACK_SIZE=2048     # 3072→2048
 20. **无 `PRESS_LOCK` 的对象每次读点都重新查找**（lv_indev.c `indev_proc_press`：`scroll_obj==NULL && !PRESS_LOCK` → `pointer_search_obj`）:手指滑出薄控件 → 按下对象变成底下的容器,原控件收 `PRESS_LOST` 停止跟随;拖动归属控件必须 `PRESS_LOCK`（`ui_gesture_owner_mark()` 已封装,§1a 红线）
 21. **滚轮高度按"调用当时"的字体算**：`lv_roller_set_visible_row_count()` 用当时的 `text_font`/`line_space`/`border` 算高——先算高度后换字体必然装不下;默认主题还给滚轮套 `card`（阴影/行距 6/内边距 10）,塞小面板要显式压掉并用 `lv_obj_set_height` 直接给高
 22. **UTF-8 字串缓冲按字节数算**："时"等 CJK 在 UTF-8 是 3 字节,`sprintf` 拼选项表按"字符数×常数"分配静态缓冲会溢出踩 .bss（2026-12-03 点面板即死机）;固定选项写字串常量,运行时拼按 `strlen` 实测上限分配
+23. **按下对象查找的层序与"吃触摸"**（lv_indev.c `pointer_search_obj`/`lv_indev_search_obj`,lv_obj_pos.c `lv_obj_hit_test`）:sys 层 → top 层 → 屏幕,首命中即停（屏幕只在 top 层全未命中时才被查）;子对象倒序、先查孩子再查自己;命中条件=CLICKABLE 且点在范围;HIDDEN 直接跳过。全屏遮挡层"可点击+无回调"即可吃掉对象级触摸,建在全局提示之前则提示在其上;**但 indev 级事件（GESTURE 等）不经此查找,遮挡层挡不住手势**——须走拖动归属契约（§1a,#64）
 
 ---
 

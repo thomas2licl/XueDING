@@ -6,7 +6,10 @@
  *   去抖采用"候选+一拍验证"：超阈值拍记为候选,下一拍出现 ≥15mV 反向回落
  *   则判负载瞬变假沿丢弃,否则确认（跳变只持续一拍,"连续两拍超阈"不成立）。
  * 低电保护：≤3.30V 屏幕提示 3s 强制关机（USB 在线豁免）;开机 1s 首检。
- * KEY1 长按 2s 软件关机（USB 供电时无效——USB 强制上电,硬件行为）。 */
+ * KEY1 长按 2s 软件关机（USB 供电时无效——USB 强制上电,硬件行为）。
+ * 小夜灯（U6,2026-12-03 用户定:取消夜灯页,改为按键触发）：BOOT 键长按 2s 开/关,任意页面生效;
+ * 灯亮=背光 PWM 极限（duty 0,非 100% 档）+ UI 整屏白层（吃掉触摸）;灯亮期间夜间模式冻结,关灯按原状态恢复;
+ * 低电强制关机前先关灯（告警可见）;重启不恢复。 */
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -29,6 +32,7 @@ static bsp_task_psram_mem_t s_key_mem;
 #define POWER_POLL_PERIOD_MS    5000    /* 采集周期 */
 #define POWER_BOOT_DELAY_MS     1000    /* 开机后首测延时（低电保护尽早介入） */
 #define KEY_SHUTDOWN_HOLD_MS    2000    /* KEY1 长按关机阈值 */
+#define KEY_NIGHTLIGHT_HOLD_MS  2000    /* BOOT 长按切小夜灯阈值 */
 #define VBAT_FORCE_OFF_MV       3300    /* ≤此值强制关机（屏幕提示 3s） */
 
 /* 电压沿检测参数（阈值经噪声 ±12mV/缓变 2mV/满电弱沿 30mV 三方权衡） */
@@ -51,6 +55,8 @@ static bool s_night = false;
 static uint32_t s_last_activity_ms = 0;
 static bool s_preview = false;
 static uint32_t s_preview_ms = 0;
+static bool s_nightlight = false;       /* 小夜灯（U6）:默认关,重启不恢复 */
+static bool s_boot_key_disabled = false; /* BOOT 键开机读低 → 禁用夜灯键（接线异常保险） */
 
 static uint32_t now_ms(void)
 {
@@ -96,6 +102,11 @@ static bool in_night_window(uint8_t h)
 
 static void apply_brightness(void)
 {
+    if (s_nightlight) {                   /* 灯亮期间 PWM 拉到硬件极限（用户定:不是 100% 档,是极限;
+                                             含预览超时/夜间退出等所有恢复路径） */
+        bsp_lcd_set_brightness_max();
+        return;
+    }
     bsp_lcd_set_brightness(s_night ? s_cfg.night_pct : s_cfg.normal_pct);
 }
 
@@ -117,6 +128,7 @@ static void night_tick(void)
         s_preview = false;                   /* 预览超时:按当前模式恢复 */
         apply_brightness();
     }
+    if (s_nightlight) return;                /* 灯亮期间夜间模式冻结,不进不出 */
     if (!s_cfg.night_en) {
         if (s_night) night_set(false);       /* 开关关掉即退出 */
         return;
@@ -174,6 +186,26 @@ void app_power_set_night_window(uint8_t start_h, uint8_t end_h)
     display_save();
     night_tick();
 }
+
+/* ---- 小夜灯（U6,2026-12-03 用户定）----
+ * BOOT 键长按 2s 切换（key_task）,任意页面生效;开=背光 100%（apply_brightness 统一出口）,
+ * UI 订阅 NIGHTLIGHT_STATE 挂/收整屏白层并吃掉触摸;夜间状态 s_night 原样保留,关灯恢复原档;
+ * 按键也算"活动"——关灯后重新计 30s,避免刚关灯就进夜间。 */
+static void nightlight_set(bool on)
+{
+    if (s_nightlight == on) return;
+    s_nightlight = on;
+    s_preview = false;
+    s_last_activity_ms = now_ms();
+    apply_brightness();
+    const bool ev = on;
+    app_event_post(LL_EV_NIGHTLIGHT_STATE, &ev, sizeof(ev), 0);
+    ESP_LOGI(TAG, "nightlight %s", on ? "on" : "off");
+}
+
+bool app_power_is_nightlight(void) { return s_nightlight; }
+
+void app_power_nightlight_toggle(void) { nightlight_set(!s_nightlight); }
 
 /* 锂电电压→百分比（S1.6.2 标定后的典型曲线,单调递减）
  * 满电/90% 两档按供电状态区分（2026-11-13 定）：
@@ -276,6 +308,7 @@ void app_power_tick(void)
 
         /* 低电强制关机：≤3.30V 屏幕提示 3s 后断电。USB 在线豁免——充电可救回 */
         if (mv <= VBAT_FORCE_OFF_MV && !usb_online) {
+            nightlight_set(false);            /* 先关夜灯,告警才可见（白层会盖住提示） */
             ESP_LOGW(TAG, "LOW BATTERY %umV! shutdown in 3s", (unsigned)mv);
             vTaskDelay(pdMS_TO_TICKS(3000));
             bsp_power_shutdown();
@@ -285,10 +318,12 @@ void app_power_tick(void)
     }
 }
 
-/* KEY1 长按关机检测（快速轮询,100ms 粒度） */
+/* KEY1 长按关机 + BOOT 长按切小夜灯（快速轮询,100ms 粒度）。
+ * 电源键优先级最高:关机判定在前,与夜灯互不影响;BOOT 一次按下只触发一次（松开复位） */
 static void key_task(void *arg)
 {
-    int hold_ms = 0;
+    int hold_ms = 0, boot_hold_ms = 0;
+    bool boot_fired = false;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(100));
         if (bsp_power_is_key_pressed()) {
@@ -301,6 +336,20 @@ static void key_task(void *arg)
         }
         else {
             hold_ms = 0;
+        }
+
+        if (!s_boot_key_disabled && bsp_power_is_boot_pressed()) {
+            if (!boot_fired) {
+                boot_hold_ms += 100;
+                if (boot_hold_ms >= KEY_NIGHTLIGHT_HOLD_MS) {
+                    boot_fired = true;
+                    app_power_nightlight_toggle();
+                }
+            }
+        }
+        else {
+            boot_hold_ms = 0;
+            boot_fired = false;
         }
     }
 }
@@ -324,6 +373,13 @@ esp_err_t app_power_init(void)
         ESP_LOGE(TAG, "create key task failed, shutdown-key degraded");
         /* 不阻塞:电压监测走 slow_tick,仅长按关机降级 */
     }
-    ESP_LOGI(TAG, "power service ready (slow_tick %dms + key task)", POWER_POLL_PERIOD_MS);
+    /* BOOT 键首试保险（2026-12-03）:空闲应读高（外部上拉）;开机即低说明引脚未接/被拉死,
+     * 放任会在 key_task 里每 2s 误切一次夜灯——禁用并告警,等排查 */
+    if (bsp_power_is_boot_pressed()) {
+        s_boot_key_disabled = true;
+        ESP_LOGW(TAG, "BOOT key (GPIO0) reads LOW at init - nightlight key disabled, check wiring");
+    }
+    ESP_LOGI(TAG, "power service ready (slow_tick %dms + key task, boot key %s)", POWER_POLL_PERIOD_MS,
+             s_boot_key_disabled ? "disabled" : "ok");
     return ESP_OK;
 }

@@ -48,6 +48,7 @@
 /* 电源（原理图确认,2026-11-13）*/
 #define PIN_VBAT_ADC      (GPIO_NUM_4)    /* VBAT→200K→GPIO4→100K→GND,分压 1/3,ADC1_CH3 */
 #define PIN_KEY_PWR       (GPIO_NUM_16)   /* KEY1 电源键:按下拉低,硬件同时使能电池供电 MOS */
+#define PIN_KEY_BOOT      (GPIO_NUM_0)    /* BOOT 键:板上唯一未用按键,运行期作普通输入(按下拉低,外部上拉);U6 小夜灯长按 2s 开关（2026-12-03 用户定,首试） */
 /* 注:ETA6098 STAT 曾飞线 GPIO5 作充电检测,S1.6.6 起弃用（改电压沿检测纯软件推断）,飞线存量可不拆 */
 
 /* TCA9554 IO 扩展器引脚 */

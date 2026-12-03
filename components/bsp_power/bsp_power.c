@@ -56,16 +56,18 @@ esp_err_t bsp_power_init(void)
     };
     ESP_ERROR_CHECK(adc_cali_create_scheme_curve_fitting(&cali_cfg, &s_adc_cali));
 
-    /* KEY1(按下拉低,内部上拉)。注:STAT@GPIO5 已弃用（S1.6.6 改电压沿检测） */
+    /* KEY1(按下拉低,内部上拉)。注:STAT@GPIO5 已弃用（S1.6.6 改电压沿检测）
+     * BOOT 键 GPIO0 同配输入上拉——运行期只是普通按键（strapping 只在复位时采样）,
+     * U6 小夜灯长按开关用（2026-12-03 首试,板上唯一未用按键） */
     gpio_config_t io_cfg = {
-        .pin_bit_mask = 1ULL << PIN_KEY_PWR,
+        .pin_bit_mask = (1ULL << PIN_KEY_PWR) | (1ULL << PIN_KEY_BOOT),
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
     };
     ESP_ERROR_CHECK(gpio_config(&io_cfg));
 
-    ESP_LOGI(TAG, "power hw ready: vbat=GPIO%d(div 1/3), key=GPIO%d",
-             PIN_VBAT_ADC, PIN_KEY_PWR);
+    ESP_LOGI(TAG, "power hw ready: vbat=GPIO%d(div 1/3), key=GPIO%d, boot=GPIO%d",
+             PIN_VBAT_ADC, PIN_KEY_PWR, PIN_KEY_BOOT);
     return ESP_OK;
 }
 
@@ -90,6 +92,11 @@ esp_err_t bsp_power_read_vbat_mv(uint16_t *vbat_mv)
 bool bsp_power_is_key_pressed(void)
 {
     return gpio_get_level(PIN_KEY_PWR) == 0;
+}
+
+bool bsp_power_is_boot_pressed(void)
+{
+    return gpio_get_level(PIN_KEY_BOOT) == 0;
 }
 
 esp_err_t bsp_power_shutdown(void)

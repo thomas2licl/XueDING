@@ -15,7 +15,10 @@ extern "C" {
  * 夜间模式（U12a.2,需求 §7 V1.1）：开关启用且处于时段内、无操作 30s → 进入（应用夜间亮度）;
  * 触摸（app_power_notify_activity）或时段外 → 退出;再次无操作 30s 重新进入。
  * 进入/退出发 LL_EV_NIGHT_MODE（bool）,U12 主题切换/场景联动订阅。
- * 显示配置存 NVS `ll/display`（经 app_storage）。IMU 震动退出待 app_motion 扩展。 */
+ * 显示配置存 NVS `ll/display`（经 app_storage）。IMU 震动退出待 app_motion 扩展。
+ * 小夜灯（U6,2026-12-03 用户定）:BOOT 键长按 2s 开/关（key_task 内检测）,任意页面生效;
+ * 灯亮=背光 PWM 极限（bsp_lcd_set_brightness_max,duty 0,非 100% 档）,夜间模式冻结,关灯恢复原档;开/关广播 LL_EV_NIGHTLIGHT_STATE（bool）,
+ * UI 订阅挂/收整屏白层;重启不恢复;低电强制关机前先关灯。 */
 
 /* LL_EV_BATTERY_STATE 事件载荷 */
 typedef struct {
@@ -50,6 +53,10 @@ void app_power_set_brightness(uint8_t pct, bool night_slot);
 void app_power_preview_brightness(uint8_t pct);
 void app_power_set_night_enabled(bool en);
 void app_power_set_night_window(uint8_t start_h, uint8_t end_h);
+
+/* 小夜灯状态查询 / 切换（切换由 key_task 的 BOOT 长按触发;UI 只读状态+订阅事件） */
+bool app_power_is_nightlight(void);
+void app_power_nightlight_toggle(void);
 
 #ifdef __cplusplus
 }
