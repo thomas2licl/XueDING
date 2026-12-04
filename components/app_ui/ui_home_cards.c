@@ -1,16 +1,19 @@
 /* ui_home_cards — 主页三槽卡片系统实现（U3b）
- * 卡片接口与槽位机制见 ui_home_cards.h。当前 4 张卡为临时样式
- * （时钟卡2/天气/倒计时/提醒）——用户设计定稿后逐卡重写内部 UI,框架不动。 */
+ * 卡片接口与槽位机制见 ui_home_cards.h。当前 5 张卡:时钟卡2/WiFi(U8)/倒计时 为定稿样式,
+ * 天气/提醒仍为占位——用户设计定稿后逐卡重写内部 UI,框架不动。 */
 
 #include <stdio.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "esp_log.h"
 
 #include "app_alarm.h"
 #include "app_clock.h"
+#include "app_net.h"
 #include "app_timer.h"
 #include "ui_home_cards.h"
+#include "ui_panel_network.h"
 #include "ui_style.h"
 
 static const char *TAG = "home_cards";
@@ -36,6 +39,13 @@ static volatile bool s_alarm_dirty;   /* LL_EV_ALARM_CHANGED 置位:强制下次
 
 static void card_clock_refresh(void)
 {
+    /* 网络图标自愈（U8,2026-12-04 用户报"连上了图标不更新"）:NET_STATE 事件回调若拿 LVGL 锁
+     * 失败会被丢弃（#34,遗留未补送）,图标就停在旧状态直到下次事件——已连接后恰恰没有
+     * "下次事件"。1s 轮询直接读 app_net_is_connected()（自旋锁读,不碰 WiFi API）对齐,
+     * 丢事件最多滞后 1s。时钟卡图标逻辑不变,仍是二值 */
+    const bool net_ok = app_net_is_connected();
+    if (net_ok != s_wifi_ok) home_cards_set_net(net_ok, s_bt_ok);
+
     const bsp_rtc_datetime_t *now = app_clock_get_time();
     if (now == NULL) { lv_label_set_text(c_time, "--:--"); return; }
 
@@ -273,6 +283,146 @@ static lv_obj_t *card_reminder_create(lv_obj_t *parent)
 }
 
 /* ================================================================== */
+/* 卡片五：WiFi（U8 配网,2026-12-04 用户定稿）                            */
+/*   三行全部水平居中:                                                    */
+/*     顶(y12,24px): "WiFi" + 五态着色状态（同字号,组居中）                  */
+/*     中(y64):      热点名(24px,有凭证才显示,超宽截成"…") + 4 格信号柱（组居中）; */
+/*                   已关联按信号点亮,未连接/未配置整组淡色（"透明柱"表示没网络）; */
+/*                   未配置没有名字 → 只剩 4 根淡柱居中                      */
+/*     底(y128,16px): 已关联（已连接/无网络）→ IP;其余状态 → "设置 › 网络 可配网" */
+/*                   （y128 与时钟卡底部状态行(闹钟/电量)同一基线,2026-12-04 用户定） */
+/*   时钟卡 WiFi 图标仍是二值口径;本卡给明细。1s 读 app_net 快照,变了才重写   */
+/* ================================================================== */
+#define NT_TITLE_Y  12
+#define NT_MID_Y    64
+#define NT_IP_Y     128
+
+static lv_obj_t *c_nt_top, *c_nt_title, *c_nt_state;
+static lv_obj_t *c_nt_mid, *c_nt_name, *c_nt_sig_box, *c_nt_ip, *c_nt_bar[UI_SIG_BARS];
+static char s_nt_ssid[NET_SSID_MAX + 1] = "";  /* 去重缓存（控件句柄 c_nt_*,缓存 s_nt_*） */
+static char s_nt_ip[16] = "";
+static app_net_state_t s_nt_st = NET_UNCONFIGURED;
+static int8_t s_nt_rssi = 1;
+
+static lv_obj_t *nt_flex_row(lv_obj_t *parent, int32_t y, int32_t h, int32_t gap)
+{
+    lv_obj_t *r = lv_obj_create(parent);
+    lv_obj_set_size(r, SLOT_W, h);
+    lv_obj_set_pos(r, 0, y);
+    lv_obj_set_style_bg_opa(r, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(r, 0, 0);
+    lv_obj_set_style_pad_all(r, 0, 0);
+    lv_obj_set_style_pad_column(r, gap, 0);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(r, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    return r;
+}
+
+static void card_wifi_refresh(void)
+{
+    app_net_info_t info;
+    app_net_get_info(&info);
+    const bool st_chg   = (info.state != s_nt_st);
+    const bool ssid_chg = (strcmp(info.ssid, s_nt_ssid) != 0);
+    const bool assoc    = (info.state == NET_CONNECTED || info.state == NET_NO_INTERNET);
+
+    if (st_chg) {
+        s_nt_st = info.state;
+        ui_net_status_t s;
+        ui_net_status_get(info.state, &s);
+        lv_label_set_text(c_nt_state, s.name);
+        lv_obj_set_style_text_color(c_nt_state, lv_color_hex(s.color), 0);
+    }
+
+    /* 中行:有凭证 → 热点名 + 信号柱（未关联整组淡色）;未配置 → 只有 4 根淡柱 */
+    if (st_chg || ssid_chg) {
+        strlcpy(s_nt_ssid, info.ssid, sizeof(s_nt_ssid));
+        (info.ssid[0] ? lv_obj_clear_flag : lv_obj_add_flag)(c_nt_name, LV_OBJ_FLAG_HIDDEN);
+        if (info.ssid[0]) {
+            char ab[NET_SSID_MAX + 4];
+            /* 24px 热点名:右侧同排有 26px 信号柱 + 10px 间距,让出 48px */
+            ui_net_ssid_fit(ab, sizeof(ab), info.ssid, UI_FONT_TITLE, SLOT_W - 48);
+            lv_label_set_text(c_nt_name, ab);
+        }
+        /* 底行:已关联（已连接/无网络）→ IP;其余（未配置/连接中/未连接/密码错误）→ 配网去向提示
+         * （2026-12-04 用户定:连不上时也给出路） */
+        if (assoc) {
+            strlcpy(s_nt_ip, info.ip, sizeof(s_nt_ip));
+            lv_label_set_text_fmt(c_nt_ip, "IP %s", info.ip[0] ? info.ip : "--");
+        } else {
+            lv_label_set_text(c_nt_ip, "设置 " LV_SYMBOL_RIGHT " 网络 可配网");
+        }
+        lv_obj_clear_flag(c_nt_ip, LV_OBJ_FLAG_HIDDEN);
+        /* 柱子:已关联按信号点亮,否则 0 → 全淡 */
+        s_nt_rssi = assoc ? info.rssi : 0;
+        ui_net_sig_set(c_nt_bar, s_nt_rssi);
+    } else if (assoc) {
+        if (strcmp(info.ip, s_nt_ip) != 0) {
+            strlcpy(s_nt_ip, info.ip, sizeof(s_nt_ip));
+            lv_label_set_text_fmt(c_nt_ip, "IP %s", info.ip[0] ? info.ip : "--");
+        }
+        if (info.rssi != s_nt_rssi) {
+            s_nt_rssi = info.rssi;
+            ui_net_sig_set(c_nt_bar, info.rssi);
+        }
+    }
+}
+
+static lv_obj_t *card_wifi_create(lv_obj_t *parent)
+{
+    /* 重建=缓存作废,refresh 必重写（否则切卡回来是空卡） */
+    s_nt_ssid[0] = '\x01';
+    s_nt_ip[0] = '\x01';
+    s_nt_st = (app_net_state_t)0xFF;
+    s_nt_rssi = 1;
+
+    /* 顶行:"WiFi" + 着色状态（同 24px,flex 水平居中） */
+    c_nt_top = nt_flex_row(parent, NT_TITLE_Y, 30, 10);
+    c_nt_title = lv_label_create(c_nt_top);
+    lv_obj_set_style_text_font(c_nt_title, UI_FONT_TITLE, 0);
+    lv_obj_set_style_text_color(c_nt_title, lv_color_hex(UI_COL_FG), 0);
+    lv_label_set_text(c_nt_title, "WiFi");
+    c_nt_state = lv_label_create(c_nt_top);
+    lv_obj_set_style_text_font(c_nt_state, UI_FONT_TITLE, 0);
+    lv_obj_set_style_text_color(c_nt_state, lv_color_hex(UI_COL_WEAK), 0);
+    lv_label_set_text(c_nt_state, "");
+
+    /* 中行:热点名(24px,有凭证才显示) + 4 格信号柱（常驻;整组居中） */
+    c_nt_mid = nt_flex_row(parent, NT_MID_Y, 32, 10);
+    c_nt_name = lv_label_create(c_nt_mid);
+    lv_obj_set_style_text_font(c_nt_name, UI_FONT_TITLE, 0);
+    lv_obj_set_style_text_color(c_nt_name, lv_color_hex(UI_COL_FG), 0);
+    lv_label_set_text(c_nt_name, "");
+
+    c_nt_sig_box = lv_obj_create(c_nt_mid);
+    lv_obj_set_size(c_nt_sig_box, 26, 18);
+    lv_obj_set_style_bg_opa(c_nt_sig_box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(c_nt_sig_box, 0, 0);
+    lv_obj_set_style_pad_all(c_nt_sig_box, 0, 0);
+    lv_obj_clear_flag(c_nt_sig_box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    ui_net_sig_create(c_nt_sig_box, c_nt_bar, 0, 18);
+
+    /* 底行:IP / 配网去向（整槽宽居中;y128 与时钟卡底部状态行同基线） */
+    c_nt_ip = lv_label_create(parent);
+    lv_obj_set_style_text_font(c_nt_ip, UI_FONT_TEXT, 0);
+    lv_obj_set_style_text_color(c_nt_ip, lv_color_hex(UI_COL_DIM), 0);
+    lv_obj_set_width(c_nt_ip, SLOT_W);
+    lv_obj_set_style_text_align(c_nt_ip, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(c_nt_ip, "");
+    lv_obj_set_pos(c_nt_ip, 0, NT_IP_Y);
+    return NULL;
+}
+
+static void card_wifi_destroy(lv_obj_t *card)
+{
+    if (c_nt_top != NULL && lv_obj_get_parent(c_nt_top) == card) {
+        c_nt_top = c_nt_title = c_nt_state = c_nt_mid = c_nt_name = c_nt_sig_box = c_nt_ip = NULL;
+        for (int i = 0; i < UI_SIG_BARS; i++) c_nt_bar[i] = NULL;
+    }
+}
+
+/* ================================================================== */
 /* 卡片注册表（新卡片在此登记即可被所有槽显示）                            */
 /* ================================================================== */
 static const home_card_t k_cards[] = {
@@ -280,6 +430,7 @@ static const home_card_t k_cards[] = {
     { .name = "天气",  .create = card_weather_create,  .refresh = card_weather_refresh },
     { .name = "倒计时", .create = card_timer_create,   .refresh = card_timer_refresh },
     { .name = "提醒",  .create = card_reminder_create, .refresh = card_reminder_refresh },
+    { .name = "WiFi",  .create = card_wifi_create,     .refresh = card_wifi_refresh,  .destroy = card_wifi_destroy },
 };
 #define CARD_CNT (sizeof(k_cards) / sizeof(k_cards[0]))
 
@@ -292,8 +443,9 @@ typedef struct {
 static slot_t s_slots[3];
 #define SLOT_CNT 3
 
-/* 初始排列:槽0=时钟,槽1=天气,槽2=倒计时(提醒从任一槽滑出) */
-static const int k_slot_init[SLOT_CNT] = { 0, 1, 2 };
+/* 初始排列:槽0=时钟,槽1=WiFi(U8 起替换天气占位,2026-12-04 用户定),槽2=倒计时;
+ * 天气/提醒从任一槽滑出 */
+static const int k_slot_init[SLOT_CNT] = { 0, 4, 2 };
 
 static void card_slide_cb(void *obj, int32_t y)
 {

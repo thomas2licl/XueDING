@@ -66,9 +66,8 @@
 #define EXAMPLE_PIN_NUM_TOUCH_RST         (-1)
 #define EXAMPLE_PIN_NUM_TOUCH_INT         (-1)
 
-/* WiFi STA（2026-11-21 临时对时用:连上即 SNTP 对时;正式配网归 U8/设置页） */
-#define WIFI_TMP_SSID                     "iphone11"
-#define WIFI_TMP_PASS                     "12345678"
-#define WIFI_TMP_NTP_SRV                  "ntp.aliyun.com"
+/* WiFi STA:U8 配网（2026-12-04）起凭证由用户在"设置 → 网络"录入,存 NVS ll/wifi_cred,
+ * 硬编码热点已删（没凭证不连）;此处只剩 NTP 服务器 */
+#define WIFI_NTP_SRV                      "ntp.aliyun.com"
 
 #endif

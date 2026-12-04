@@ -26,3 +26,5 @@ python gen_gb2312.py            # → gb2312_level1.txt
 
 变宽需求（新增字号）照 gen_fonts.sh 里三条命令的模板改 --size/--lv-font-name 即可;
 改动字符集（加二级字库/生僻字）改 gen_gb2312.py 区位范围重跑。
+
+**查某个图标字形在不在字库里**（2026-12-04 加）：`python symbol_check.py [16|24]`——列出 `noto_sans_sc_16/24` 实际包含/缺失的 `LV_SYMBOL_*`,并单列 `…`、`·`、`→`、FontAwesome 锁。不要肉眼 grep 生成文件：cmap 稀疏表 `unicode_list_N[]` 存的是相对 `range_start` 的**偏移**不是码位（曾因此误判 LEFT/RIGHT/BACKSPACE 缺失）。现况：只缺 `LV_SYMBOL_BULLET/FILE`;**没有锁字形、没有"→"**——扫描列表锁图标用 2 个小矩形拼,去向提示用 `LV_SYMBOL_RIGHT`。

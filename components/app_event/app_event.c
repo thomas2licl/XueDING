@@ -13,6 +13,7 @@ ESP_EVENT_DEFINE_BASE(LL_EVENTS);
 static const char *s_event_names[LL_EV_MAX] = {
     [LL_EV_TIME_SYNCED]      = "TIME_SYNCED",
     [LL_EV_NET_STATE]        = "NET_STATE",
+    [LL_EV_WIFI_SCAN_DONE]   = "WIFI_SCAN_DONE",
     [LL_EV_ALARM_FIRED]      = "ALARM_FIRED",
     [LL_EV_ALARM_SNOOZE]     = "ALARM_SNOOZE",
     [LL_EV_ALARM_CHANGED]    = "ALARM_CHANGED",

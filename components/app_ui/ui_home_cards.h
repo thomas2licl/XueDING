@@ -12,7 +12,8 @@ extern "C" {
  * 框架接口稳定:卡片=插件,只实现 create/refresh,样式随意换框架不动）
  *
  * 槽: 屏幕三等分(206px),每槽独立上下滑**循环**切换卡片,滑动切换 160ms;
- *     三槽默认显示 时钟2/天气/倒计时,同一卡片列表,索引独立=自由组合。
+ *     三槽默认显示 时钟/WiFi/倒计时（U8 起 WiFi 卡替换天气占位,天气仍可滑出）,
+ *     同一卡片列表,索引独立=自由组合。
  * 手势: nav 层上下方向转发(app_ui_nav_set_vertical_cb),按起点 x 判槽;
  *       左右滑切页不受影响。主页 on_show 注册/on_hide 注销。
  * 数据: 卡片自带 refresh(1s 轮询当前显示卡);电池经 set_battery 推送快照;
@@ -42,6 +43,8 @@ void home_cards_set_battery(const ll_battery_state_t *st);
 void home_cards_set_alarm_dirty(void);
 
 /* 网络状态钩子（U8 WiFi/S3 蓝牙接入后调用;须持 LVGL 锁）
+ * wifi_ok 口径 = app_net_is_connected()（NET_CONNECTED:拿到 IP 且对上时,互联网可用）,
+ * 其余四态都算 false——时钟卡图标保持二值,五态明细看 WiFi 卡/设置网络面板。
  * wifi_ok=false: WiFi 图标右下橙色小叹号;bt_ok=false: 蓝牙图标整体隐藏 */
 void home_cards_set_net(bool wifi_ok, bool bt_ok);
 

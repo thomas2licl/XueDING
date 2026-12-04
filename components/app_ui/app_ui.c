@@ -67,8 +67,8 @@ static const char *const k_weekday[7] = { "日", "一", "二", "三", "四", "�
 /* ------------------------------------------------------------------ */
 /* 主页 v2（U3,2026-11-21）:三槽卡片系统（ui_home_cards）
  *   三等分槽,每槽独立上下滑循环切换摘要卡片(滑动切换 160ms),左右滑切页不受影响
- *   卡片=插件(create/refresh),样式待用户设计——当前 4 张为临时样式:
- *   时钟2(时间/日期/闹钟+状态行:电池/WiFi/蓝牙)、天气(占位)、倒计时、提醒(占位)
+ *   卡片=插件(create/refresh)——当前 5 张:时钟2(时间/日期/闹钟+状态行:电池/WiFi/蓝牙)、
+ *   WiFi(U8:热点名/五态/信号/IP)、倒计时 为定稿样式;天气(占位)、提醒(占位)待接入
  * v1 原样保留为夜间模式样式（U12 切换,PROJECT_MEMORY 关键约束） */
 
 static lv_timer_t *v2_home_timer;
@@ -288,19 +288,22 @@ static void on_orientation(void *arg, esp_event_base_t base, int32_t id, void *d
     }
 }
 
-/* WiFi 连接状态（app_net 发）→ 时钟卡状态行图标（持锁调卡片钩子） */
+/* 网络状态（app_net 发,载荷 uint8_t = app_net_state_t,U8 起五态）→ 时钟卡状态行图标。
+ * 时钟卡逻辑不变仍是二值:"有网"口径 = NET_CONNECTED（拿到 IP 且对上时,互联网可用）,
+ * 其余四态（连接中/找不到/无网络/密码错）都显示叹号;五态明细放 WiFi 卡（U8） */
 static void on_net_state(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id);
-    const bool connected = *(const bool *)data;
+    const app_net_state_t st = (app_net_state_t)*(const uint8_t *)data;
+    const bool connected = (st == NET_CONNECTED);
     if (!bsp_lcd_lock(200)) {
         /* 拿不到锁=本次更新被丢弃（界面状态滞后到下次事件）,必须留痕 */
-        ESP_LOGW(TAG, "net state -> %s DROPPED (lvgl lock timeout)", connected ? "connected" : "disconnected");
+        ESP_LOGW(TAG, "net state -> %s DROPPED (lvgl lock timeout)", app_net_state_name(st));
         return;
     }
     home_cards_set_net(connected, false);
     bsp_lcd_unlock();
-    ESP_LOGI(TAG, "net state -> %s", connected ? "connected" : "disconnected");
+    ESP_LOGI(TAG, "net state -> %s", app_net_state_name(st));
 }
 
 static void on_alarm_fired(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -461,6 +464,12 @@ esp_err_t app_ui_init(void)
     home_cards_set_net(net0, false);
     ESP_LOGI(TAG, "net state init -> %s", net0 ? "connected" : "disconnected");
 
-    ESP_LOGI(TAG, "UI ready: home v2(3-col) + swipe nav (%d pages)", UI_PAGE_COUNT);
+    /* LVGL 内存水位（2026-12-04 起 lv_malloc 走 PSRAM,见 bsp_lcd/lv_mem_psram.c;此处是 PSRAM 堆整体:
+     * 含绘制缓冲/LVGL 任务栈等,不是 LVGL 独占） */
+    lv_mem_monitor_t mon;
+    lv_mem_monitor(&mon);
+    ESP_LOGI(TAG, "UI ready: home v2(3-col) + swipe nav (%d pages); lvgl pool free %u/%u, max block %u",
+             UI_PAGE_COUNT, (unsigned)mon.free_size, (unsigned)mon.total_size,
+             (unsigned)mon.free_biggest_size);
     return ESP_OK;
 }
