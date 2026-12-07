@@ -12,9 +12,10 @@ extern "C" {
 /* app_power — 电源管理服务（S1.6 实体化：电量采集与事件;U12a.2 起含亮度/夜间模式）
  * 5s 周期采集 VBAT/充电态 → 百分比查表 → LL_EV_BATTERY_STATE 上总线 +
  * 串口日志。KEY1 长按 2s 软件关机。
- * 夜间模式（U12a.2,需求 §7 V1.1）：开关启用且处于时段内、无操作 30s → 进入（应用夜间亮度）;
- * 触摸（app_power_notify_activity）或时段外 → 退出;再次无操作 30s 重新进入。
- * 进入/退出发 LL_EV_NIGHT_MODE（bool）,U12 主题切换/场景联动订阅。
+ * 夜间模式（U12a.2,需求 §7 V1.1;V1.4 落地夜间页）：开关启用且处于时段内、无操作 30s → 进入
+ * （应用夜间亮度;空闲计时从开机起算,开机也先正常页面）;触摸（app_power_notify_activity）或时段外 → 退出;
+ * 再次无操作 30s 重新进入。
+ * 进入/退出发 LL_EV_NIGHT_MODE（bool）:app_ui 订阅挂/收夜间覆盖层（U12,2026-12-07）;场景联动待 S6。
  * 显示配置存 NVS `ll/display`（经 app_storage）。IMU 震动退出待 app_motion 扩展。
  * 小夜灯（U6,2026-12-03 用户定）:BOOT 键长按 2s 开/关（key_task 内检测）,任意页面生效;
  * 灯亮=背光 PWM 极限（bsp_lcd_set_brightness_max,duty 0,非 100% 档）,夜间模式冻结,关灯恢复原档;开/关广播 LL_EV_NIGHTLIGHT_STATE（bool）,

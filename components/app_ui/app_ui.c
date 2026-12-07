@@ -1,13 +1,13 @@
-/* app_ui — UI 主页 v1（S2.4,首个正式界面;U1 起挂入横滑导航第 1 页）
+/* app_ui — UI 总装：主页 v2（三槽卡片）+ 夜间模式整屏层 + 全局叠加层 + 事件订阅
  *
- * 布局（640×172 横条,深色夜间友好）——**夜间模式基准样式,勿删（需求 V0.8）**：
- *   左：时间大数字 HH:MM（48px,冒号每秒闪烁示活）
- *   中：日期 + 星期 + 闹钟数
- *   右：电池（图标档位+百分比,充电⚡标注）
- *   顶：响铃横幅（闹钟触发时弹出,STOP 停铃;30s 无操作自灭）——2026-12-03 起挂 top layer,
- *       全页面可见可停（原为主页 screen 子对象,离页看不到）
- * 中文字体未引入（U2 规划中）,日期星期暂用数字/英文。
- * 页面级布局/配色在 U3 主页 v2（设计稿三栏）时拆日间/夜间两套,本文件保留为夜间版。 */
+ * 夜间模式（U12,2026-12-07 用户定稿）= 一个盖在当前界面上的深色页,不是给每页换配色:
+ *   不管底下停在哪一页,进入夜间（app_power:时段内 30s 无触摸,开机起算）就整屏盖住、亮度同时切
+ *   夜间档;触摸任意位置 → 这一下被层吃掉（不误操作底下页面）、层拿开、底下原来那页原样露出、
+ *   亮度同时回正常档。日间主题 = 现有各页,不动。夜间页只放一个居中的 160px 时间（版式经用户
+ *   多轮真机定稿,见 night_layer_create）;原主页 v1（S2.4）的层与 1s timer 骨架沿用,其
+ *   日期/星期/闹钟/电池行已按用户意见去掉。层挂 top layer,建在小夜灯白层与响铃横幅之前 →
+ *   灯亮/响铃时仍在其上。
+ *   顶：响铃横幅（闹钟触发时弹出,STOP 停铃;30s 无操作自灭）——2026-12-03 起挂 top layer,全页面可见可停。 */
 
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
@@ -37,39 +37,39 @@ extern const lv_image_dsc_t boot_logo_dsc;
 
 /* ---- 中文字体（U2,fonts/ 目录,lv_font_conv 生成,再生成方法见 tools/fonts/）----
  * noto_sans_sc_16/24：GB2312 一级 3755 字+UI 符号（覆盖天气描述/语音识别任意中文）
- * noto_num_64：64px 数字等宽（adv_w 全 568,时间跳动不抖;仅 0-9 : % - +） */
+ * noto_num_64：64px 数字等宽（adv_w 全 568,时间跳动不抖;仅 0-9 : % - +）
+ * noto_num_160：夜间层时间用（U12,2026-12-07）——行高 122,数字墨迹 ~75×120,居中占 172 屏高的 70%;
+ *   仅 0-9 : 空格;冒号(adv 44.5)与空格(adv 35.8)宽度不同,所以时/冒号/分拆三个定宽标签各自对齐,秒闪烁不抖。
+ *   （先试过 192px,用户看真机"太大不协调"改 160;见 tools/fonts/README.md） */
 LV_FONT_DECLARE(noto_sans_sc_16);
 LV_FONT_DECLARE(noto_sans_sc_24);
 LV_FONT_DECLARE(noto_num_64);
+LV_FONT_DECLARE(noto_num_160);
 
 static const char *TAG = "app_ui";
 
-/* ---- 主页控件 ---- */
-static lv_obj_t *s_time_label;     /* HH:MM 大数字 */
-static lv_obj_t *s_date_label;     /* 2026-11-18 */
-static lv_obj_t *s_wday_label;     /* WED  🔔n */
-static lv_obj_t *s_batt_label;     /* 电池 */
+/* ---- 夜间层控件（2026-12-07 用户定:只放一个居中时间,日期/星期/闹钟/电池都不要）---- */
+static lv_obj_t *s_night_layer;    /* 夜间模式整屏层（top layer,默认隐藏;U12） */
+static lv_obj_t *s_hh_label;       /* 时（定宽盒右对齐） */
+static lv_obj_t *s_colon_label;    /* 冒号（定宽盒居中,每秒闪烁） */
+static lv_obj_t *s_mm_label;       /* 分（定宽盒左对齐） */
 static lv_obj_t *s_alarm_banner;   /* 响铃横幅（top layer,全页面可见;默认隐藏） */
 static lv_obj_t *s_nightlight;     /* 小夜灯整屏白层（top layer,默认隐藏;U6 按键触发） */
-static lv_timer_t *s_home_timer;   /* 1s 刷新（导航 on_hide 挂起/on_show 恢复） */
+static lv_timer_t *s_home_timer;   /* 夜间层 1s 刷新（显示时跑,隐藏时挂起） */
 
 static uint8_t s_last_sec = 0xFF;
-static uint8_t s_v1_last_min = 0xFF;   /* v1 分钟门控;闹钟列表变更事件复位,不等下一分钟 */
+static uint8_t s_v1_last_min = 0xFF;   /* 分钟门控:时/分只在分钟跳变时重绘 */
 
-/* ---- 配色 ---- */
-#define COL_BG      0x101418
+/* ---- 夜间层配色（U12,2026-12-07 用户定底色跟全局统一;文字沿用 v1）---- */
+#define COL_BG      0x080A0E     /* = UI_COL_BG,与其他页一致 */
 #define COL_FG      0xE8EAED
-#define COL_DIM     0x9AA0A6
-#define COL_ACCENT  0x8AB4F8
-
-static const char *const k_weekday[7] = { "日", "一", "二", "三", "四", "五", "六" };
 
 /* ------------------------------------------------------------------ */
 /* 主页 v2（U3,2026-11-21）:三槽卡片系统（ui_home_cards）
  *   三等分槽,每槽独立上下滑循环切换摘要卡片(滑动切换 160ms),左右滑切页不受影响
  *   卡片=插件(create/refresh)——当前 5 张:时钟2(时间/日期/闹钟+状态行:电池/WiFi/蓝牙)、
  *   WiFi(U8:热点名/五态/信号/IP)、倒计时 为定稿样式;天气(占位)、提醒(占位)待接入
- * v1 原样保留为夜间模式样式（U12 切换,PROJECT_MEMORY 关键约束） */
+ * 主页不因夜间模式换版式:夜间是整屏盖住的独立覆盖层（U12,2026-12-07 落地,见文件头与 night_layer_*） */
 
 static lv_timer_t *v2_home_timer;
 
@@ -124,36 +124,28 @@ static void show_boot_logo(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 主页 1s 刷新（lv_timer 回调跑在 LVGL 任务=锁内）                     */
+/* 夜间层 1s 刷新（lv_timer 回调跑在 LVGL 任务=锁内）                    */
 /* ------------------------------------------------------------------ */
 static void home_timer_cb(lv_timer_t *t)
 {
     LV_UNUSED(t);
     const bsp_rtc_datetime_t *now = app_clock_get_time();
     if (now == NULL) {
-        lv_label_set_text(s_time_label, "--:--");
+        lv_label_set_text(s_hh_label, "--");
+        lv_label_set_text(s_colon_label, ":");
+        lv_label_set_text(s_mm_label, "--");
         return;
     }
 
-    if (now->second != s_last_sec) {          /* 每秒一次（冒号闪烁+秒变化） */
+    if (now->second != s_last_sec) {          /* 每秒只动冒号 */
         s_last_sec = now->second;
-        lv_label_set_text_fmt(s_time_label, "%02u%c%02u",
-                              now->hour, (now->second & 1) ? ':' : ' ', now->minute);
+        lv_label_set_text(s_colon_label, (now->second & 1) ? ":" : " ");
 
-        /* 日期/星期/闹钟数只在分钟跳变时更新（避免每秒无谓重绘 2 个区域）;
-         * 闹钟列表变更事件（on_alarm_changed）会复位 s_v1_last_min,下次秒跳变即重算 */
+        /* 时/分只在分钟跳变时重绘（160px 数字每秒重绘太费;冒号是定宽盒,闪成空格时时/分不位移） */
         if (now->minute != s_v1_last_min) {
             s_v1_last_min = now->minute;
-            lv_label_set_text_fmt(s_date_label, "%u月%02u日",
-                                  now->month, now->day);
-            ll_alarm_t alarms[APP_ALARM_MAX];
-            const int n = app_alarm_get_all(alarms, APP_ALARM_MAX);
-            int enabled = 0;
-            for (int i = 0; i < n; i++) {
-                if (alarms[i].enabled) enabled++;
-            }
-            lv_label_set_text_fmt(s_wday_label, "星期%s  " LV_SYMBOL_BELL " %u",
-                                  k_weekday[now->weekday % 7], enabled);
+            lv_label_set_text_fmt(s_hh_label, "%02u", now->hour);
+            lv_label_set_text_fmt(s_mm_label, "%02u", now->minute);
         }
     }
 }
@@ -166,6 +158,9 @@ static void home_timer_cb(lv_timer_t *t)
 /* ------------------------------------------------------------------ */
 static lv_timer_t *s_banner_timer;
 static void alarm_stop_btn_cb(lv_event_t *e);      /* 前向(定义在事件回调区) */
+static void night_layer_show(void);                /* 前向（定义在夜间层段） */
+static void night_layer_hide(void);
+static bool night_layer_visible(void);
 
 static void banner_poll(void)
 {
@@ -177,10 +172,22 @@ static void banner_poll(void)
     }
 }
 
+/* 夜间层 1s 自愈:NIGHT_MODE 事件回调拿锁超时会被丢弃（#34/#72）,这里按 app_power 的真实夜间态
+ * 对齐层的显隐——丢事件最多滞后 1s（与 WiFi 图标/网络面板同一套路） */
+static void night_poll(void)
+{
+    if (s_night_layer == NULL) return;
+    const bool want = app_power_is_night();
+    if (want == night_layer_visible()) return;
+    ESP_LOGW(TAG, "night layer self-heal: app_power night=%d (event dropped?)", (int)want);
+    (want ? night_layer_show : night_layer_hide)();
+}
+
 static void banner_timer_cb(lv_timer_t *t)
 {
     LV_UNUSED(t);
     banner_poll();
+    night_poll();     /* 常驻 1s:与响铃横幅共用一个 timer */
 }
 
 /* 小夜灯整屏白层（U6,2026-12-03 用户定:BOOT 键长按 2s 开关,取消夜灯页）。
@@ -262,18 +269,7 @@ static void on_battery(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (st == NULL) return;
     if (!bsp_lcd_lock(200)) return;
 
-    home_cards_set_battery(st);        /* v2:推送快照,时钟卡状态行 1s 内刷 */
-    if (s_batt_label == NULL) { bsp_lcd_unlock(); return; }   /* v1 未创建(夜间未启用) */
-
-    const char *icon = LV_SYMBOL_BATTERY_FULL;
-    if (st->percent < 20)      icon = LV_SYMBOL_BATTERY_1;
-    else if (st->percent < 50) icon = LV_SYMBOL_BATTERY_2;
-    else if (st->percent < 90) icon = LV_SYMBOL_BATTERY_3;
-    lv_label_set_text_fmt(s_batt_label, "%s%s %u%%",
-                          st->charging ? LV_SYMBOL_CHARGE : "",
-                          icon, (unsigned)st->percent);
-    lv_obj_set_style_text_color(s_batt_label,
-        lv_color_hex(st->vbat_mv <= 3300 ? 0xF06464 : COL_FG), 0);
+    home_cards_set_battery(st);        /* 推送快照,时钟卡状态行 1s 内刷（夜间层只显示时间,无电池段） */
     bsp_lcd_unlock();
 }
 
@@ -330,15 +326,31 @@ static void on_nightlight(void *arg, esp_event_base_t base, int32_t id, void *da
     ESP_LOGI(TAG, "nightlight layer %s", on ? "shown" : "hidden");
 }
 
-/* 闹钟列表变更（app_alarm 增删改/单次触发自删时发）:只置脏标志——v2 时钟卡经钩子、
- * v1 复位分钟门控;真正的重读在各自 1s timer（LVGL 任务锁内）做。回调在 sys_evt 任务
- * 上下文（栈余量仅 ~660B）,不持锁不碰 LVGL（#36:锁不可重入;同 on_alarm_fired 思路）。
- * 背景:时钟卡/v1 的闹钟行都按"分钟跳变才重算"省重绘,没有此通知增删后最长滞后 59s */
+/* 夜间模式进入/退出（app_power NIGHT_MODE,bool,U12）:与亮度切换是同一事件、同一瞬间——
+ * app_power 那边先切背光再广播,这里持锁挂/收夜间层。拿不到锁就丢给 1s 自愈 */
+static void on_night_mode(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id);
+    const bool in_night = *(const bool *)data;
+    if (s_night_layer == NULL) return;    /* 开机 init 期间（层未建）:app_ui_init 末尾按状态同步,不算丢 */
+    if (bsp_lcd_lock(200)) {
+        (in_night ? night_layer_show : night_layer_hide)();
+        bsp_lcd_unlock();
+        ESP_LOGI(TAG, "night layer %s", in_night ? "shown" : "hidden");
+        return;
+    }
+    ESP_LOGW(TAG, "night layer -> %s DROPPED (lvgl lock timeout)", in_night ? "shown" : "hidden");
+}
+
+/* 闹钟列表变更（app_alarm 增删改/单次触发自删时发）:只置脏标志——v2 时钟卡经钩子;
+ * 真正的重读在其 1s timer（LVGL 任务锁内）做。回调在 sys_evt 任务上下文（栈余量仅 ~660B）,
+ * 不持锁不碰 LVGL（#36:锁不可重入;同 on_alarm_fired 思路）。
+ * 背景:时钟卡的闹钟行按"分钟跳变才重算"省重绘,没有此通知增删后最长滞后 59s
+ * （夜间层 2026-12-07 起只显示时间,不再有闹钟行,无需通知） */
 static void on_alarm_changed(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id); LV_UNUSED(data);
     home_cards_set_alarm_dirty();
-    s_v1_last_min = 0xFF;
     ESP_LOGI(TAG, "alarm list changed");
 }
 
@@ -351,59 +363,85 @@ static void alarm_stop_btn_cb(lv_event_t *e)
 }
 
 /* ------------------------------------------------------------------ */
-/* 主页 v1 构建（独立 screen;夜间模式基准样式,U12 接入切换——勿删勿改布局） */
+/* 夜间模式整屏层（U12,2026-12-07 用户定;同日多轮真机调整后定稿:
+ *   只留一个居中的 160px 时间,日期/星期/闹钟/电池全部去掉）
+ *   盖在当前界面上的一整页,底下页面不动;触摸一下=层吃掉+拿开。日间主题=现有各页,不动。 */
 /* ------------------------------------------------------------------ */
-static lv_obj_t *home_create(void)
+static void night_layer_show(void)
 {
-    lv_obj_t *screen = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(screen, lv_color_hex(COL_BG), 0);
-    lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+    if (s_night_layer == NULL) return;
+    s_last_sec = 0xFF;                                   /* 下一次 tick 必刷,不吃 1s 内的旧值 */
+    lv_obj_clear_flag(s_night_layer, LV_OBJ_FLAG_HIDDEN);
+    if (s_home_timer) lv_timer_resume(s_home_timer);     /* 显示时每秒刷新时间 */
+}
 
-    /* 时间大数字（中偏左,垂直居中）——64px 自定义等宽数字（U2）。
+static void night_layer_hide(void)
+{
+    if (s_night_layer == NULL) return;
+    lv_obj_add_flag(s_night_layer, LV_OBJ_FLAG_HIDDEN);
+    if (s_home_timer) lv_timer_pause(s_home_timer);      /* 隐藏时零刷新开销 */
+}
+
+static bool night_layer_visible(void)
+{
+    return s_night_layer != NULL && !lv_obj_has_flag(s_night_layer, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* 夜间层布局（640×172,屏幕正中一个时间）。
+ * 时间 = 160px 数字,行高 122;数字墨迹 ~75×120 占屏高 70%（192px 那版用户嫌太大不协调）。
+ * 垂直位置:几何居中是 y=25,用户看真机两次都说"再高一点",每次 7px → 现在是 y=11（label 盒 11~133,数字墨迹 9~131）。
+ * 拆 "HH" ":" "MM" 三个定宽盒（宽 186/48/186）,盒关于屏幕中线 x=320 对称:时右对齐、冒号居中、分左对齐;
+ * 冒号闪成空格（空格 adv 35.8 < 冒号 44.5）只在自家盒内居中,时/分不抖。
+ * 冒号单独抬高 NT_COLON_RISE:Noto 的冒号按正文排（下点贴基线,墨迹 -2..85）,数字墨迹 -2..120,
+ * 冒号墨迹中心比数字中心低 18px,大数字时钟里显得"有点低"（2026-12-07 用户真机）→ 抬到两者中心齐平 */
+#define NT_TIME_Y     11      /* 几何居中为 25;用户要再高一点,两次各 7px（2026-12-07 真机） */
+#define NT_COLON_RISE (-18)
+#define NT_HH_X       110    /* 110..296 右对齐 */
+#define NT_COLON_X    296    /* 296..344 居中 */
+#define NT_MM_X       344    /* 344..530 左对齐 */
+#define NT_BOX_W      186
+#define NT_COLON_W    48     /* ≥ 冒号 adv 44.5,窄了会换行/裁字 */
+
+static lv_obj_t *night_time_label(int32_t x, int32_t w, lv_text_align_t align, const char *txt)
+{
+    lv_obj_t *lb = lv_label_create(s_night_layer);
+    lv_obj_set_style_text_font(lb, &noto_num_160, 0);
+    lv_obj_set_style_text_color(lb, lv_color_hex(COL_FG), 0);
+    lv_obj_set_pos(lb, x, NT_TIME_Y);
+    lv_obj_set_width(lb, w);
+    lv_obj_set_style_text_align(lb, align, 0);
+    lv_label_set_text(lb, txt);
+    return lb;
+}
+
+static void night_layer_create(void)
+{
+    /* 挂 top layer、整屏 640×172:建在小夜灯白层/响铃横幅之前 → 它俩在其上（z 序=创建序） */
+    s_night_layer = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_night_layer, 640, 172);
+    lv_obj_set_pos(s_night_layer, 0, 0);
+    lv_obj_set_style_bg_color(s_night_layer, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_border_width(s_night_layer, 0, 0);
+    lv_obj_set_style_radius(s_night_layer, 0, 0);
+    lv_obj_clear_flag(s_night_layer, LV_OBJ_FLAG_SCROLLABLE);
+    /* 可点击+无回调:吃掉"退出夜间"的那一下触摸,底下页面不会被盲操作;
+     * 拖动归属标:层上横滑不走 indev 级手势翻页（同小夜灯白层的教训,#64） */
+    ui_gesture_owner_mark(s_night_layer);
+
+    /* 时间大数字——160px 自定义等宽数字,三段定宽盒（见上）。
      * 注意:勿用 transform_scale 放大文本——变换对象走图层渲染路径
      * （每帧 malloc 大缓冲+重绘,LVGL 任务占满 core0 饿死 IDLE 触发看门狗,
      * 2026-11-18 实测） */
-    s_time_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(s_time_label, &noto_num_64, 0);
-    lv_obj_set_style_text_color(s_time_label, lv_color_hex(COL_FG), 0);
-    lv_label_set_text(s_time_label, "--:--");
-    lv_obj_align(s_time_label, LV_ALIGN_CENTER, -150, 0);
+    s_hh_label    = night_time_label(NT_HH_X, NT_BOX_W, LV_TEXT_ALIGN_RIGHT, "--");
+    s_colon_label = night_time_label(NT_COLON_X, NT_COLON_W, LV_TEXT_ALIGN_CENTER, ":");
+    s_mm_label    = night_time_label(NT_MM_X, NT_BOX_W, LV_TEXT_ALIGN_LEFT, "--");
+    /* 冒号盒单独抬高（见 NT_COLON_RISE）;盒顶会越到层外 y<0,但墨迹在 y=28..115,层按父区裁剪不影响 */
+    lv_obj_set_y(s_colon_label, NT_TIME_Y + NT_COLON_RISE);
 
-    /* 日期（中,中文 24px） */
-    s_date_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(s_date_label, &noto_sans_sc_24, 0);
-    lv_obj_set_style_text_color(s_date_label, lv_color_hex(COL_DIM), 0);
-    lv_label_set_text(s_date_label, "--月--日");
-    lv_obj_align(s_date_label, LV_ALIGN_CENTER, 40, -32);
-
-    /* 星期 + 闹钟数（中,日期下方,中文 24px） */
-    s_wday_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(s_wday_label, &noto_sans_sc_24, 0);
-    lv_obj_set_style_text_color(s_wday_label, lv_color_hex(COL_ACCENT), 0);
-    lv_label_set_text(s_wday_label, "星期-");
-    lv_obj_align(s_wday_label, LV_ALIGN_CENTER, 40, 6);
-
-    /* 电池（右） */
-    s_batt_label = lv_label_create(screen);
-    lv_obj_set_style_text_font(s_batt_label, &lv_font_montserrat_24, 0);
-    lv_obj_set_style_text_color(s_batt_label, lv_color_hex(COL_FG), 0);
-    lv_label_set_text(s_batt_label, LV_SYMBOL_BATTERY_FULL " --%");
-    lv_obj_align(s_batt_label, LV_ALIGN_RIGHT_MID, -30, 0);
-
-    /* 1s 刷新（时间/秒闪烁） */
+    /* 1s 刷新（冒号闪烁;时/分按分钟）;层默认隐藏 → timer 建好即挂起 */
     s_home_timer = lv_timer_create(home_timer_cb, 1000, NULL);
-    return screen;
-}
-
-/* 导航生命周期：离开主页挂起刷新,回主页恢复（LVGL 任务上下文,免锁） */
-static void home_on_hide(void)
-{
-    if (s_home_timer) lv_timer_pause(s_home_timer);
-}
-
-static void home_on_show(void)
-{
-    if (s_home_timer) lv_timer_resume(s_home_timer);
+    lv_timer_pause(s_home_timer);
+    lv_obj_add_flag(s_night_layer, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* ------------------------------------------------------------------ */
@@ -415,23 +453,8 @@ static lv_obj_t *ph_reminders(void){ return app_ui_nav_placeholder("提醒",   L
 static lv_obj_t *ph_sound(void)    { return app_ui_nav_placeholder("声音",   LV_SYMBOL_AUDIO); }
 static lv_obj_t *ph_photos(void)   { return app_ui_nav_placeholder("相册",   LV_SYMBOL_IMAGE); }
 
-/* 主页样式三件套表（U12 夜间模式整套切换;当前挂日间 v2,v1 保持编译引用不删） */
-#define HOME_STYLE_DAY     0
-#define HOME_STYLE_NIGHT   1   /* v1 深色版（S2.4） */
-typedef struct {
-    lv_obj_t *(*create)(void);
-    void (*on_show)(void);
-    void (*on_hide)(void);
-} home_style_t;
-static const home_style_t k_home_styles[] = {
-    [HOME_STYLE_DAY]   = { home_v2_create, home_v2_on_show, home_v2_on_hide },
-    [HOME_STYLE_NIGHT] = { home_create, home_on_show, home_on_hide },
-};
-
 static const ui_page_def_t k_pages[UI_PAGE_COUNT] = {
-    { .name = "主页",  .create = k_home_styles[HOME_STYLE_DAY].create,
-      .on_show = k_home_styles[HOME_STYLE_DAY].on_show,
-      .on_hide = k_home_styles[HOME_STYLE_DAY].on_hide },
+    { .name = "主页",  .create = home_v2_create, .on_show = home_v2_on_show, .on_hide = home_v2_on_hide },
     { .name = "天气",  .create = ph_weather },
     { .name = "沙漏",  .create = ui_hourglass_create, .on_show = ui_hourglass_on_show, .on_hide = ui_hourglass_on_hide },   /* 2026-12-03 闹钟迁入设置后升为第 3 页,UI_PAGE_IDX_HOURGLASS 同步 */
     { .name = "声音",  .create = ph_sound },
@@ -443,7 +466,9 @@ static const ui_page_def_t k_pages[UI_PAGE_COUNT] = {
 esp_err_t app_ui_init(void)
 {
     show_boot_logo();
+    /* 开机一律先进正常页面,夜间模式开着也要 30s 无操作才进（2026-12-07 用户定,不从 app_power 抢先判定） */
     app_ui_nav_init(k_pages, UI_PAGE_COUNT);   /* 建 7 页+页点+手势,瞬时进主页 */
+    night_layer_create();                       /* 夜间模式整屏层:最先建,白层/横幅在其上 */
     nightlight_layer_create();                  /* 小夜灯白层:先于横幅建,横幅在其上 */
     banner_create_top();                        /* 响铃横幅挂 top layer + 常驻 1s 轮询 timer */
 
@@ -453,6 +478,7 @@ esp_err_t app_ui_init(void)
     app_event_subscribe(LL_EV_ALARM_CHANGED, on_alarm_changed, NULL);
     app_event_subscribe(LL_EV_NET_STATE, on_net_state, NULL);
     app_event_subscribe(LL_EV_NIGHTLIGHT_STATE, on_nightlight, NULL);
+    app_event_subscribe(LL_EV_NIGHT_MODE, on_night_mode, NULL);
 
     /* 初值同步（2026-11-26 真机踩坑）:WiFi 可能在界面建好前就已连上（开机日志
      * got ip 3.3s / UI ready 5.3s）,那次 NET_STATE 无人订阅即丢失,s_wifi_ok 永远
@@ -463,12 +489,15 @@ esp_err_t app_ui_init(void)
     const bool net0 = app_net_is_connected();
     home_cards_set_net(net0, false);
     ESP_LOGI(TAG, "net state init -> %s", net0 ? "connected" : "disconnected");
+    /* 夜间层初值:app_power 的夜间态在 UI 建好前就可能为真（开机 30s 内不会,但规则如此） */
+    if (app_power_is_night()) night_layer_show();
+    ESP_LOGI(TAG, "night layer init -> %s", night_layer_visible() ? "shown" : "hidden");
 
     /* LVGL 内存水位（2026-12-04 起 lv_malloc 走 PSRAM,见 bsp_lcd/lv_mem_psram.c;此处是 PSRAM 堆整体:
      * 含绘制缓冲/LVGL 任务栈等,不是 LVGL 独占） */
     lv_mem_monitor_t mon;
     lv_mem_monitor(&mon);
-    ESP_LOGI(TAG, "UI ready: home v2(3-col) + swipe nav (%d pages); lvgl pool free %u/%u, max block %u",
+    ESP_LOGI(TAG, "UI ready: home v2(3-col) + swipe nav (%d pages) + night layer; lvgl pool free %u/%u, max block %u",
              UI_PAGE_COUNT, (unsigned)mon.free_size, (unsigned)mon.total_size,
              (unsigned)mon.free_biggest_size);
     return ESP_OK;

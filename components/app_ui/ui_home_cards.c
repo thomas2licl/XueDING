@@ -64,22 +64,10 @@ static void card_clock_refresh(void)
             lv_label_set_text_fmt(c_date, "%u月%02u日 星期%s",
                                   now->month, now->day, wd[now->weekday % 7]);
 
-            /* 下一条闹钟(行尾;无启用闹钟整段隐藏) */
-            ll_alarm_t alarms[APP_ALARM_MAX];
-            int ids[APP_ALARM_MAX];
-            const int n = app_alarm_get_with_ids(alarms, ids, APP_ALARM_MAX);
-            int best = -1;
-            uint32_t best_d = 0xFFFFFFFF;
-            for (int i = 0; i < n; i++) {
-                if (!alarms[i].enabled) continue;
-                const uint32_t t = alarms[i].hour * 60u + alarms[i].minute;
-                const uint32_t nowm = now->hour * 60u + now->minute;
-                const uint32_t d = (t > nowm) ? t - nowm : t + 1440u - nowm;
-                if (d < best_d) { best_d = d; best = i; }
-            }
-            if (best >= 0) {
-                lv_label_set_text_fmt(c_alarm, LV_SYMBOL_BELL " %02u:%02u",
-                                      alarms[best].hour, alarms[best].minute);
+            /* 下一条闹钟(行尾;无启用闹钟整段隐藏)——引擎按周几规则算今天起 7 天内最近一条会响的 */
+            uint8_t ah, am;
+            if (app_alarm_next(now, &ah, &am) >= 0) {
+                lv_label_set_text_fmt(c_alarm, LV_SYMBOL_BELL " %02u:%02u", ah, am);
                 lv_obj_clear_flag(c_alarm, LV_OBJ_FLAG_HIDDEN);
             } else {
                 lv_obj_add_flag(c_alarm, LV_OBJ_FLAG_HIDDEN);

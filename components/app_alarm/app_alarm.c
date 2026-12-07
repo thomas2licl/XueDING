@@ -214,6 +214,38 @@ int app_alarm_get_with_ids(ll_alarm_t *out, int *ids, int max)
     return n;
 }
 
+/* repeat_mode → 周几会响（weekday:0=周日,1~6=周一~六）;与 tick 的过滤规则同源 */
+static bool repeats_on_day(const ll_alarm_t *a, uint8_t weekday)
+{
+    if (a->repeat_mode == LL_ALARM_WORKWEEK) return weekday != 0 && weekday != 6;
+    if (a->repeat_mode == LL_ALARM_MON_SAT)  return weekday != 0;
+    return true;   /* DAILY;ONCE 过点后引擎次日仍会响（响完才自删）,按每天候选 */
+}
+
+int app_alarm_next(const bsp_rtc_datetime_t *now, uint8_t *out_hour, uint8_t *out_minute)
+{
+    if (now == NULL) return -1;
+    const int nowm = now->hour * 60 + now->minute;
+    int best = -1;
+    int32_t best_d = 0x7FFFFFFF;
+    for (int i = 0; i < APP_ALARM_MAX; i++) {
+        const ll_alarm_t *a = &s_st.list[i];
+        if (!a->enabled) continue;
+        /* 从今天起找最近的一个"会响的日子":今天已过点看明天;7 天内必有一天（全天类第 1 天就中） */
+        for (int d = 0; d < 7; d++) {
+            if (!repeats_on_day(a, (uint8_t)((now->weekday + d) % 7))) continue;
+            const int32_t delta = d * 1440 + (a->hour * 60 + a->minute) - nowm;
+            if (delta <= 0) continue;       /* 今天这一刻已过（含正在响的那一分钟） */
+            if (delta < best_d) { best_d = delta; best = i; }
+            break;                          /* 该闹钟最近一天找到即可,再往后只会更远 */
+        }
+    }
+    if (best < 0) return -1;
+    if (out_hour)   *out_hour = s_st.list[best].hour;
+    if (out_minute) *out_minute = s_st.list[best].minute;
+    return best;
+}
+
 bool app_alarm_is_ringing(void)
 {
     return s_st.ringing;

@@ -123,6 +123,10 @@ esp_err_t app_clock_init(void)
 
     app_event_subscribe(LL_EV_TIME_SYNCED, on_time_synced, NULL);
 
+    /* 开机先读一次填缓存（2026-12-07）:此前首个 slow_tick（UI 建好后 ~1s）才有时间,
+     * 期间 app_clock_get_time() 返回 NULL——主页时钟卡开机头一秒显示 "--:--"。现在界面一出来就有时间 */
+    app_clock_tick();
+
     ESP_LOGI(TAG, "clock service ready (slow_tick)");
     return ESP_OK;
 }

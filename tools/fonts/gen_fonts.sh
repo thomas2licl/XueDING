@@ -33,4 +33,15 @@ npx lv_font_conv --font NotoSansSC-Regular.otf --size 64 --bpp 4 \
   --symbols " 0123456789:%-+" --format lvgl --lv-font-name noto_num_64 --no-compress \
   -o ../../components/app_ui/fonts/font_noto_num_64.c
 
+# 160px 数字（夜间层时间,U12 2026-12-07;行高 122/数字墨迹 ~75×120 居中占屏高 70%,等宽 adv 1421;含空格供冒号闪烁）
+# 先生成过 192px 那版（行高 146）,用户看真机"太大不协调"改 160;要别的字号只改 --size/--lv-font-name/-o 三个地方
+# 本机实际执行方式（便携 node,目录 .tools/ 不入库;见 README"工具链"）:
+#   PATH="$PWD/.tools/node-v22.14.0-win-x64:$PATH" \
+#   node .tools/node_modules/lv_font_conv/lv_font_conv.js --font .tools/NotoSansSC-Regular.otf \
+#     --size 160 --bpp 4 --symbols " 0123456789:" --format lvgl --lv-font-name noto_num_160 \
+#     --no-compress -o ../../components/app_ui/fonts/font_noto_num_160.c
+npx lv_font_conv --font NotoSansSC-Regular.otf --size 160 --bpp 4 \
+  --symbols " 0123456789:" --format lvgl --lv-font-name noto_num_160 --no-compress \
+  -o ../../components/app_ui/fonts/font_noto_num_160.c
+
 echo done

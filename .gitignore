@@ -11,3 +11,6 @@ sdkconfig.old
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# 字体生成工具链（便携 node + lv_font_conv + 字体源,2026-12-07;不入库,见 tools/fonts/README.md）
+tools/fonts/.tools/

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "app_clock.h"      /* bsp_rtc_datetime_t（app_alarm_next 入参） */
 
 #ifdef __cplusplus
 extern "C" {
@@ -44,6 +45,9 @@ int      app_alarm_get_all(ll_alarm_t *out, int max);
 /* 有效闹钟+槽位 id 一起取出（UI 列表用:get_all 压缩空槽,序号≠槽位,
  * update/remove 需要真实槽位 id,否则空洞时改错条目） */
 int      app_alarm_get_with_ids(ll_alarm_t *out, int *ids, int max);
+/* 下一条会响的闹钟（按 repeat_mode 的周几规则算,今天起 7 天内;返回槽位 id,-1 无）。
+ * 主页时钟卡 🔔 行用（2026-12-07）;此前时钟卡自己只比时刻不看周几,周末会显示工作日闹钟 */
+int      app_alarm_next(const bsp_rtc_datetime_t *now, uint8_t *out_hour, uint8_t *out_minute);
 
 /* 响铃状态（UI 查询;触发后 APP_ALARM_RING_S 秒无操作自动停） */
 bool app_alarm_is_ringing(void);
