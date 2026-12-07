@@ -3,10 +3,11 @@
  * 夜间模式（U12,2026-12-07 用户定稿）= 一个盖在当前界面上的深色页,不是给每页换配色:
  *   不管底下停在哪一页,进入夜间（app_power:时段内 30s 无触摸,开机起算）就整屏盖住、亮度同时切
  *   夜间档;触摸任意位置 → 这一下被层吃掉（不误操作底下页面）、层拿开、底下原来那页原样露出、
- *   亮度同时回正常档。日间主题 = 现有各页,不动。夜间页只放一个居中的 160px 时间（版式经用户
- *   多轮真机定稿,见 night_layer_create）;原主页 v1（S2.4）的层与 1s timer 骨架沿用,其
- *   日期/星期/闹钟/电池行已按用户意见去掉。层挂 top layer,建在小夜灯白层与响铃横幅之前 →
- *   灯亮/响铃时仍在其上。
+ *   亮度同时回正常档。日间主题 = 现有各页,不动。夜间页 = 只有一个居中的 160px 时间（版式经用户
+ *   多轮真机定稿,见 night_layer_create）;电量显示当晚试了三版后用户定"不协调"停用,代码保留在
+ *   NT_BATT_BARS 开关后（见下）;
+ *   原主页 v1（S2.4）的层与 1s timer 骨架沿用,其日期/星期/闹钟行已按用户意见去掉。层挂 top layer,建在
+ *   小夜灯白层与响铃横幅之前 → 灯亮/响铃时仍在其上。
  *   顶：响铃横幅（闹钟触发时弹出,STOP 停铃;30s 无操作自灭）——2026-12-03 起挂 top layer,全页面可见可停。 */
 
 #include <stdio.h>
@@ -48,7 +49,7 @@ LV_FONT_DECLARE(noto_num_160);
 
 static const char *TAG = "app_ui";
 
-/* ---- 夜间层控件（2026-12-07 用户定:只放一个居中时间,日期/星期/闹钟/电池都不要）---- */
+/* ---- 夜间层控件（2026-12-07 用户定:只显示一个居中时间,日期/星期/闹钟/电量都不要）---- */
 static lv_obj_t *s_night_layer;    /* 夜间模式整屏层（top layer,默认隐藏;U12） */
 static lv_obj_t *s_hh_label;       /* 时（定宽盒右对齐） */
 static lv_obj_t *s_colon_label;    /* 冒号（定宽盒居中,每秒闪烁） */
@@ -60,9 +61,24 @@ static lv_timer_t *s_home_timer;   /* 夜间层 1s 刷新（显示时跑,隐藏�
 static uint8_t s_last_sec = 0xFF;
 static uint8_t s_v1_last_min = 0xFF;   /* 分钟门控:时/分只在分钟跳变时重绘 */
 
+/* ---- 夜间页电量柱开关（2026-12-07 晚用户定,默认关）----
+ * 夜间页回到"只显示时间"。电量显示当晚试了三版:左下角小字（夜间 10% 亮度下看不见）→
+ * 左右两列中心对称的电量柱 → 从下往上点亮的白色线性柱;用户看真机都觉得"不协调",最终定:
+ * 夜间页不显示电量,要充电看白天主页时钟卡的电池状态。
+ * **代码全部保留,由本开关包住（控件/快照/刷新函数/建柱/两处调用）——改成 1 重新编译烧录
+ * 即恢复,不需要其他改动。**柱子的几何与刻度定稿值见下方 NT_BATT_* 注释;
+ * 来龙去脉见 PROJECT_MEMORY #79、交互规范 7.5。 */
+#define NT_BATT_BARS 0
+
+#if NT_BATT_BARS
+static lv_obj_t *s_batt_bars[2][8];/* 电量柱:[0]=左列 [1]=右列（镜像同步）,下标 0=最上 */
+static ll_battery_state_t s_batt_snap; /* 最新电池快照:on_battery 每秒存一份（拿不到锁也存）,夜间层显示时才重绘 */
+static bool s_batt_valid = false;
+#endif
+
 /* ---- 夜间层配色（U12,2026-12-07 用户定底色跟全局统一;文字沿用 v1）---- */
 #define COL_BG      0x080A0E     /* = UI_COL_BG,与其他页一致 */
-#define COL_FG      0xE8EAED
+#define COL_FG      0xE8EAED     /* 时间数字色（电量柱启用时同色） */
 
 /* ------------------------------------------------------------------ */
 /* 主页 v2（U3,2026-11-21）:三槽卡片系统（ui_home_cards）
@@ -161,6 +177,13 @@ static void alarm_stop_btn_cb(lv_event_t *e);      /* 前向(定义在事件回�
 static void night_layer_show(void);                /* 前向（定义在夜间层段） */
 static void night_layer_hide(void);
 static bool night_layer_visible(void);
+static void night_batt_refresh(void);              /* on_battery（定义在前）要用（仅 NT_BATT_BARS 时有定义） */
+
+#if !NT_BATT_BARS
+/* 开关关闭时留空实现:on_battery / night_layer_show 两处调用点不用包 #if;
+ * 开关打开时本段自动失效、下方真函数生效,恢复不需要改这里 */
+static void night_batt_refresh(void) { }
+#endif
 
 static void banner_poll(void)
 {
@@ -267,9 +290,14 @@ static void on_battery(void *arg, esp_event_base_t base, int32_t id, void *data)
     LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id);
     const ll_battery_state_t *st = (const ll_battery_state_t *)data;
     if (st == NULL) return;
+#if NT_BATT_BARS
+    s_batt_snap = *st;                   /* 夜间层电量快照先落盘:下面拿不到锁也不丢,下次显示即最新 */
+    s_batt_valid = true;
+#endif
     if (!bsp_lcd_lock(200)) return;
 
-    home_cards_set_battery(st);        /* 推送快照,时钟卡状态行 1s 内刷（夜间层只显示时间,无电池段） */
+    home_cards_set_battery(st);          /* 推送快照,时钟卡状态行 1s 内刷 */
+    if (night_layer_visible()) night_batt_refresh();   /* 夜间层显示时才动它的电量柱（开关关=空函数） */
     bsp_lcd_unlock();
 }
 
@@ -364,13 +392,69 @@ static void alarm_stop_btn_cb(lv_event_t *e)
 
 /* ------------------------------------------------------------------ */
 /* 夜间模式整屏层（U12,2026-12-07 用户定;同日多轮真机调整后定稿:
- *   只留一个居中的 160px 时间,日期/星期/闹钟/电池全部去掉）
+ *   一个居中的 160px 时间,日期/星期/闹钟去掉;电量柱当晚设计又停用,见 NT_BATT_BARS）
  *   盖在当前界面上的一整页,底下页面不动;触摸一下=层吃掉+拿开。日间主题=现有各页,不动。 */
 /* ------------------------------------------------------------------ */
+
+/* ================= 以下电量柱:NT_BATT_BARS=1 时才编译（2026-12-07 晚停用,代码保留） ================= */
+#if NT_BATT_BARS
+/* 电量柱几何:左右各一列 8 根竖直叠放,整列与数字墨迹同高:每根 24×10、间隔 6 → 10×8+6×7=122（y=9~131）;
+ * 左列 x=52..76、右列 x=564..588,各自居中在数字两侧的空白带（离屏边 52、离数字墨迹 51）。 */
+#define NT_BATT_N       8
+#define NT_BATT_W       24
+#define NT_BATT_H       10
+#define NT_BATT_GAP     6
+#define NT_BATT_TOP     9     /* = 数字墨迹顶 */
+#define NT_BATT_LX      52
+#define NT_BATT_RX      564
+#define NT_BATT_OPA_OFF 30    /* 未点亮:白 12%,留底看得出总共 8 根 */
+#define NT_BATT_HOLD_S 3      /* 防抖:亮根数要连续 3 秒不同才切换 */
+
+/* 电量柱刻度（用户定,线性,从下往上点亮）:亮根数 = 电量百分比 ÷ 12.5 向上取整——
+ *   ≥90% → 8 根全亮;80% → 7;70% → 6;60% → 5;50/40% → 4;30% → 3;20% → 2;≤10% → 1 根（该充电了）。
+ * 两态:亮的 = 与时间同色（COL_FG）,不变色不调光;灭的 = 12% 白底。不看充电状态（用户定）。
+ * 防抖:电池电压在档位边界每秒抖动时（实测插电 CV 期 4179↔4188mV,满电线 4180）电量百分比会来回翻,
+ * 亮根数要连续 NT_BATT_HOLD_S 秒不同才切换,柱子不闪;第一份数据直接落位。
+ * 亮根数没变就不重绘（电池事件每秒来一次） */
+static void night_batt_refresh(void)
+{
+    if (s_batt_bars[0][0] == NULL) return;
+
+    static int shown = 0;                 /* 当前亮根数（跨显隐保持）;0 = 没有电池数据,全暗 */
+    static int cand = 0, cand_cnt = 0;    /* 防抖候选值及其已连续的秒数 */
+    if (!s_batt_valid) {
+        shown = cand = cand_cnt = 0;
+    } else {
+        int want = (s_batt_snap.percent * 2 + 24) / 25;   /* ceil(percent / 12.5) */
+        if (want < 1) want = 1;
+        if (want > NT_BATT_N) want = NT_BATT_N;
+        if (shown == 0)         { shown = want; cand_cnt = 0; }           /* 第一份数据直接落位 */
+        else if (want == shown) { cand_cnt = 0; }
+        else if (want == cand)  { if (++cand_cnt >= NT_BATT_HOLD_S) { shown = want; cand_cnt = 0; } }
+        else                    { cand = want; cand_cnt = 1; }
+    }
+
+    const uint8_t key = (uint8_t)(s_batt_valid ? shown : 0);
+    static uint8_t s_batt_key = 0xFF;
+    if (key == s_batt_key) return;
+    s_batt_key = key;
+
+    /* 柱子底色建对象时就是 COL_FG,这里只动透明度:亮=不透明,灭=12% */
+    for (int side = 0; side < 2; side++) {
+        for (int i = 0; i < NT_BATT_N; i++) {
+            const bool lit = (NT_BATT_N - 1 - i) < shown;   /* 从下往上:下标 7 = 最下面一根 */
+            lv_obj_set_style_bg_opa(s_batt_bars[side][i], lit ? LV_OPA_MAX : NT_BATT_OPA_OFF, 0);
+        }
+    }
+}
+#endif /* NT_BATT_BARS */
+/* ================= 电量柱代码结束 ================= */
+
 static void night_layer_show(void)
 {
     if (s_night_layer == NULL) return;
     s_last_sec = 0xFF;                                   /* 下一次 tick 必刷,不吃 1s 内的旧值 */
+    night_batt_refresh();                                /* 电量柱（NT_BATT_BARS=0 时是空函数）;启用时=盖上即最新电量 */
     lv_obj_clear_flag(s_night_layer, LV_OBJ_FLAG_HIDDEN);
     if (s_home_timer) lv_timer_resume(s_home_timer);     /* 显示时每秒刷新时间 */
 }
@@ -387,13 +471,15 @@ static bool night_layer_visible(void)
     return s_night_layer != NULL && !lv_obj_has_flag(s_night_layer, LV_OBJ_FLAG_HIDDEN);
 }
 
-/* 夜间层布局（640×172,屏幕正中一个时间）。
+/* 夜间层布局（640×172,屏幕正中只有时间;电量柱已停用,NT_BATT_BARS=1 才有）。
  * 时间 = 160px 数字,行高 122;数字墨迹 ~75×120 占屏高 70%（192px 那版用户嫌太大不协调）。
  * 垂直位置:几何居中是 y=25,用户看真机两次都说"再高一点",每次 7px → 现在是 y=11（label 盒 11~133,数字墨迹 9~131）。
  * 拆 "HH" ":" "MM" 三个定宽盒（宽 186/48/186）,盒关于屏幕中线 x=320 对称:时右对齐、冒号居中、分左对齐;
  * 冒号闪成空格（空格 adv 35.8 < 冒号 44.5）只在自家盒内居中,时/分不抖。
  * 冒号单独抬高 NT_COLON_RISE:Noto 的冒号按正文排（下点贴基线,墨迹 -2..85）,数字墨迹 -2..120,
- * 冒号墨迹中心比数字中心低 18px,大数字时钟里显得"有点低"（2026-12-07 用户真机）→ 抬到两者中心齐平 */
+ * 冒号墨迹中心比数字中心低 18px,大数字时钟里显得"有点低"（2026-12-07 用户真机）→ 抬到两者中心齐平。
+ * 电量柱（已停用）:几何与刻度定稿值见上方 NT_BATT_* 注释——左右各一列 8 根、整列与数字同高、
+ *   从下往上点亮、灭的留底;不看充电状态（用户定）。 */
 #define NT_TIME_Y     11      /* 几何居中为 25;用户要再高一点,两次各 7px（2026-12-07 真机） */
 #define NT_COLON_RISE (-18)
 #define NT_HH_X       110    /* 110..296 右对齐 */
@@ -437,6 +523,25 @@ static void night_layer_create(void)
     s_mm_label    = night_time_label(NT_MM_X, NT_BOX_W, LV_TEXT_ALIGN_LEFT, "--");
     /* 冒号盒单独抬高（见 NT_COLON_RISE）;盒顶会越到层外 y<0,但墨迹在 y=28..115,层按父区裁剪不影响 */
     lv_obj_set_y(s_colon_label, NT_TIME_Y + NT_COLON_RISE);
+
+#if NT_BATT_BARS
+    /* 左右两列电量柱（用户设计,几何见 NT_BATT_*）;亮暗由 night_batt_refresh 按电池事件更新。
+     * 纯色块对象:关掉默认主题的边框/圆角,清 SCROLLABLE/CLICKABLE——触摸仍归夜间层自己吃 */
+    for (int i = 0; i < NT_BATT_N; i++) {
+        const int32_t y = NT_BATT_TOP + i * (NT_BATT_H + NT_BATT_GAP);
+        for (int side = 0; side < 2; side++) {
+            lv_obj_t *bar = lv_obj_create(s_night_layer);
+            lv_obj_set_pos(bar, side ? NT_BATT_RX : NT_BATT_LX, y);
+            lv_obj_set_size(bar, NT_BATT_W, NT_BATT_H);
+            lv_obj_set_style_bg_color(bar, lv_color_hex(COL_FG), 0);
+            lv_obj_set_style_bg_opa(bar, NT_BATT_OPA_OFF, 0);
+            lv_obj_set_style_border_width(bar, 0, 0);
+            lv_obj_set_style_radius(bar, 0, 0);
+            lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+            s_batt_bars[side][i] = bar;
+        }
+    }
+#endif
 
     /* 1s 刷新（冒号闪烁;时/分按分钟）;层默认隐藏 → timer 建好即挂起 */
     s_home_timer = lv_timer_create(home_timer_cb, 1000, NULL);
