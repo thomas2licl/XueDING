@@ -7,6 +7,9 @@
  *   则判负载瞬变假沿丢弃,否则确认（跳变只持续一拍,"连续两拍超阈"不成立）。
  * 低电保护：≤3.30V 屏幕提示 3s 强制关机（USB 在线豁免）;开机 1s 首检。
  * KEY1 长按 2s 软件关机（USB 供电时无效——USB 强制上电,硬件行为）。
+ * KEY1 短按（<800ms）立即进入夜间模式（2026-12-08 用户定,替代原规划"短按=息屏"）：不看夜间开关与时段;
+ *   手动进入的只有触摸能退（短按不退、时段/开关都不踢）;触摸退出后本次夜间时段内不再自动进入,出时段恢复;
+ *   800ms~2s 之间松手不动作;开机 3s 后才监听按键（规避开机那一下被当短按）。
  * 小夜灯（U6,2026-12-03 用户定:取消夜灯页,改为按键触发）：BOOT 键长按 2s 开/关,任意页面生效;
  * 灯亮=背光 PWM 极限（duty 0,非 100% 档）+ UI 整屏白层（吃掉触摸）;灯亮期间夜间模式冻结,关灯按原状态恢复;
  * 低电强制关机前先关灯（告警可见）;重启不恢复。 */
@@ -33,6 +36,10 @@ static bsp_task_psram_mem_t s_key_mem;
 #define POWER_BOOT_DELAY_MS     1000    /* 开机后首测延时（低电保护尽早介入） */
 #define KEY_SHUTDOWN_HOLD_MS    2000    /* KEY1 长按关机阈值 */
 #define KEY_NIGHTLIGHT_HOLD_MS  2000    /* BOOT 长按切小夜灯阈值 */
+#define KEY_POLL_MS             20      /* 按键轮询周期（2026-12-08:100→20,短按判定需要更细粒度） */
+#define KEY_DEBOUNCE_N          2       /* KEY1 连续 N 次采样一致才认按下/松开（40ms 消抖） */
+#define KEY_SHORT_PRESS_MS      800     /* KEY1 短按上限:确认按下到确认松开 < 800ms = 进入夜间模式 */
+#define KEY_BOOT_GUARD_MS       3000    /* 开机后延迟监听按键（用户定:规避开机那一下;本任务在上电约 2s 处启动） */
 #define VBAT_FORCE_OFF_MV       3300    /* ≤此值强制关机（屏幕提示 3s） */
 
 /* 电压沿检测参数（阈值经噪声 ±12mV/缓变 2mV/满电弱沿 30mV 三方权衡） */
@@ -52,6 +59,8 @@ static bsp_task_psram_mem_t s_key_mem;
 static ll_display_cfg_t s_cfg = { .normal_pct = 100, .night_pct = 30, .night_en = false,
                                   .night_start_h = 22, .night_end_h = 7 };
 static bool s_night = false;
+static bool s_night_manual = false;      /* 当前夜间是电源键短按手动进的:只有触摸能退（2026-12-08） */
+static bool s_night_auto_mute = false;   /* 手动进→触摸退之后,本次夜间时段内不再自动进入（出时段/改设置清除） */
 static uint32_t s_last_activity_ms = 0;
 static bool s_preview = false;
 static uint32_t s_preview_ms = 0;
@@ -110,17 +119,28 @@ static void apply_brightness(void)
     bsp_lcd_set_brightness(s_night ? s_cfg.night_pct : s_cfg.normal_pct);
 }
 
-static void night_set(bool on)
+/* manual=true 仅用于电源键短按进入:标记"只有触摸能退" */
+static void night_set(bool on, bool manual)
 {
     if (s_night == on) return;
     s_night = on;
+    s_night_manual = on && manual;
     apply_brightness();
     const bool ev = on;
     app_event_post(LL_EV_NIGHT_MODE, &ev, sizeof(ev), 0);
-    ESP_LOGI(TAG, "night mode %s", on ? "on" : "off");
+    ESP_LOGI(TAG, "night mode %s%s", on ? "on" : "off", (on && manual) ? " (manual)" : "");
 }
 
-/* 1s:时段 + 空闲判定（在 app_power_tick 的 1s 段调用,电压采集仍 5s 分频） */
+/* 电源键短按:立即进入夜间模式（2026-12-08 用户定）。不看夜间开关与时段;
+ * 已在夜间（不论手动/自动）无动作——短按不退出;小夜灯亮着无效（灯优先,与夜间冻结一致） */
+static void night_enter_manual(void)
+{
+    if (s_night || s_nightlight) return;
+    night_set(true, true);
+}
+
+/* 1s:时段 + 空闲判定（在 app_power_tick 的 1s 段调用,电压采集仍 5s 分频）。
+ * 手动进入的夜间模式:开关关/时段外都不踢,只有触摸（app_power_notify_activity）能退 */
 static void night_tick(void)
 {
     const uint32_t now = now_ms();
@@ -129,17 +149,21 @@ static void night_tick(void)
         apply_brightness();
     }
     if (s_nightlight) return;                /* 灯亮期间夜间模式冻结,不进不出 */
-    if (!s_cfg.night_en) {
-        if (s_night) night_set(false);       /* 开关关掉即退出 */
-        return;
+    if (s_night) {
+        if (s_night_manual) return;
+        if (!s_cfg.night_en) { night_set(false, false); return; }   /* 自动进入的:开关关掉即退出 */
     }
+    else if (!s_cfg.night_en) return;
+
     const bsp_rtc_datetime_t *t = app_clock_get_time();
     if (t == NULL) return;
     const bool in_win = in_night_window(t->hour);
+    if (!in_win) s_night_auto_mute = false;  /* 离开夜间时段:恢复自动进入 */
+
     if (s_night) {
-        if (!in_win) night_set(false);       /* 时段外强制退出 */
-    } else if (in_win && !s_preview && (now - s_last_activity_ms) >= NIGHT_IDLE_ENTER_MS) {
-        night_set(true);
+        if (!in_win) night_set(false, false);       /* 自动进入的:时段外强制退出 */
+    } else if (in_win && !s_night_auto_mute && !s_preview && (now - s_last_activity_ms) >= NIGHT_IDLE_ENTER_MS) {
+        night_set(true, false);                     /* 时段内空闲 30s:自动进入 */
     }
 }
 
@@ -149,7 +173,17 @@ bool app_power_is_night(void) { return s_night; }
 void app_power_notify_activity(void)
 {
     s_last_activity_ms = now_ms();
-    if (s_night) night_set(false);           /* 夜间模式:触摸立即退出,重新计 30s */
+    if (!s_night) return;
+    if (s_night_manual) {
+        /* 手动进入的,触摸退了就是退了:本次夜间时段内不再自动进入（用户 2026-12-08 定）。
+         * 时段外手动进的无需置——本就不会自动进;标志在 night_tick 出时段时清除 */
+        const bsp_rtc_datetime_t *t = app_clock_get_time();
+        if (t != NULL && in_night_window(t->hour)) {
+            s_night_auto_mute = true;
+            ESP_LOGI(TAG, "manual night dismissed by touch: auto-enter muted until window ends");
+        }
+    }
+    night_set(false, false);           /* 夜间模式:触摸立即退出,重新计 30s */
 }
 
 void app_power_set_brightness(uint8_t pct, bool night_slot)
@@ -176,6 +210,7 @@ void app_power_set_night_enabled(bool en)
 {
     s_cfg.night_en = en;
     display_save();
+    s_night_auto_mute = false;               /* 改设置=重新开始自动进入（防时段设成全天时静音永不解除） */
     night_tick();                            /* 关掉立刻退出;开启按空闲计时 */
 }
 
@@ -184,6 +219,7 @@ void app_power_set_night_window(uint8_t start_h, uint8_t end_h)
     s_cfg.night_start_h = start_h % 24;
     s_cfg.night_end_h = end_h % 24;
     display_save();
+    s_night_auto_mute = false;               /* 同上 */
     night_tick();
 }
 
@@ -318,29 +354,55 @@ void app_power_tick(void)
     }
 }
 
-/* KEY1 长按关机 + BOOT 长按切小夜灯（快速轮询,100ms 粒度）。
+/* KEY1:长按 2s 关机 + 短按进入夜间模式;BOOT 键:长按 2s 切小夜灯。
+ * 开机先睡 KEY_BOOT_GUARD_MS 再监听（用户定:规避开机那一下被当短按;期间长按关机/夜灯键同样不响应）。
+ * KEY1 短按判定（2026-12-08）:20ms 轮询 + 连续 2 次采样一致消抖;确认按下→确认松开 < KEY_SHORT_PRESS_MS
+ * 才算短按,在松开时触发;按住满 KEY_SHUTDOWN_HOLD_MS 即关机（不等松手）;两者之间松手不动作
+ * （防"想关机但手早松了"变成进夜间）;长按已触发过关机（USB 下关不掉）后本次按压不再当短按。
  * 电源键优先级最高:关机判定在前,与夜灯互不影响;BOOT 一次按下只触发一次（松开复位） */
 static void key_task(void *arg)
 {
+    vTaskDelay(pdMS_TO_TICKS(KEY_BOOT_GUARD_MS));
+
     int hold_ms = 0, boot_hold_ms = 0;
     bool boot_fired = false;
+    bool key_stable = false;       /* 消抖后的 KEY1 状态 */
+    int key_diff_cnt = 0;          /* 原始采样与 key_stable 不同的连续次数 */
+    bool long_fired = false;       /* 本次按压已触发过关机 */
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(100));
-        if (bsp_power_is_key_pressed()) {
-            hold_ms += 100;
-            if (hold_ms >= KEY_SHUTDOWN_HOLD_MS) {
-                ESP_LOGW(TAG, "KEY1 long-press: shutdown");
-                bsp_power_shutdown();
-                hold_ms = -1000000;   /* 等待断电;USB 模式则不再重复触发 */
+        vTaskDelay(pdMS_TO_TICKS(KEY_POLL_MS));
+
+        /* KEY1 消抖:连续 KEY_DEBOUNCE_N 次采样与当前稳定态不同才翻转 */
+        const bool p = bsp_power_is_key_pressed();
+        if (p != key_stable) {
+            if (++key_diff_cnt >= KEY_DEBOUNCE_N) {
+                key_stable = p;
+                key_diff_cnt = 0;
+                if (p) {
+                    hold_ms = 0;                       /* 确认按下 */
+                    long_fired = false;
+                } else if (!long_fired && hold_ms < KEY_SHORT_PRESS_MS) {
+                    ESP_LOGI(TAG, "KEY1 short-press (%dms)", hold_ms);   /* 确认松开:短按 */
+                    night_enter_manual();
+                }
             }
+        } else {
+            key_diff_cnt = 0;
         }
-        else {
-            hold_ms = 0;
+
+        /* KEY1 按住计时,满 2s 关机 */
+        if (key_stable) {
+            hold_ms += KEY_POLL_MS;
+            if (hold_ms >= KEY_SHUTDOWN_HOLD_MS && !long_fired) {
+                long_fired = true;
+                ESP_LOGW(TAG, "KEY1 long-press: shutdown");
+                bsp_power_shutdown();   /* 电池模式随即断电;USB 模式关不掉,long_fired 防重复触发 */
+            }
         }
 
         if (!s_boot_key_disabled && bsp_power_is_boot_pressed()) {
             if (!boot_fired) {
-                boot_hold_ms += 100;
+                boot_hold_ms += KEY_POLL_MS;
                 if (boot_hold_ms >= KEY_NIGHTLIGHT_HOLD_MS) {
                     boot_fired = true;
                     app_power_nightlight_toggle();
