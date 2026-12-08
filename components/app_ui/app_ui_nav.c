@@ -124,7 +124,8 @@ static void touch_cb(lv_event_t *e)
     if (indev == NULL) return;
 
     s_touch_ms = lv_tick_get();           /* 任何触摸=有操作,重置页点 3s 计时 */
-    app_power_notify_activity();          /* 也是用户活动:夜间模式立即退出 + 重计 30s（U12a.3） */
+    app_power_notify_activity();          /* 也是用户活动:夜间模式立即退出 + 重计 30s（U12a.3）;手动短按进入的
+                                           * 退后本次时段内不再自动进,由 app_power 内部区分（U12b） */
     if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
         lv_point_t p;
         lv_indev_get_point(indev, &p);
