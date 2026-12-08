@@ -3,7 +3,7 @@
 > 基准日期：2026-11-10
 > 开发板：微雪 ESP32-S3-Touch-LCD-3.49-V2
 > 代码基线：厂商官方例程 `ESP-IDF/10_LVGL_V9_Test`（已被 LocalLife 自研组件全面替换;厂商原始代码见仓库初始提交）
-> 需求文档：`需求/需求文档.md`（LocalLife V1.2）
+> 需求文档：`需求/需求文档.md`（LocalLife V1.4）
 
 ---
 
@@ -88,7 +88,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 
 ---
 
-## 3. 硬件资源与引脚（摘自 `main/user_config.h`）
+## 3. 硬件资源与引脚（摘自 `components/bsp_common/user_config.h`，S1.1 自 `main/` 移入）
 
 ### 显示
 - 面板：**AXS15231B**，QSPI（SPI3_HOST，quad 模式，40 MHz），RGB565
@@ -110,10 +110,10 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 - RTC：PCF85063（I2C_NUM_0，走时/闹钟中断）
 - IMU：QMI8658（I2C_NUM_0）
 - 音频：功放/扬声器（详见例程 08_Audio_Test 与原理图 `schematic/`）
-- 麦克风：待确认（离线语音识别的前置硬件，需查原理图确认板载 MIC 及其接口 —— **待办**）
+- 麦克风：**ES7210（ADC）← MIC1 + MIC2 双模拟麦**（2026-11-10 查原理图 `schematic/` + 例程 08 确认，详见 §6.1①；I2S 录音 din=GPIO6）——原"待确认/待办"已于当日销账
 
 ### 可配置开关（`user_config.h`）
-- `Rotated`：软件旋转（当前 `USER_DISP_ROT_NONO` 不旋转；设为 `USER_DISP_ROT_90` 后启用 LVGL 软件旋转 90° + 触摸坐标换算）
+- `Rotated`：**厂商遗留死开关，已无代码引用**（2026-12-08 grep 核实）。横屏旋转自 S1.2/S1.5 起由 app_motion 判定方向 → `bsp_lcd_set_rotation()` 运行时切 90°/270°，与此宏无关
 - `Backlight_Testing`：背光亮度循环测试（当前关闭）
 
 ---
@@ -122,20 +122,32 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 
 ```
 10_LVGL_V9_Test/                # git 仓库根（2026-11-10 初始化，进度随阶段提交）
-├── CMakeLists.txt              # 工程入口
+├── CMakeLists.txt              # 工程入口；顶层全局 -include ll_lvgl_assert.h（LVGL 断言→abort,2026-12-07）
 ├── partitions.csv              # nvs 0x6000 / phy 0x1000 / factory 8M / storage 3M @0xC10000（LittleFS,2026-12-03）
 ├── sdkconfig.defaults          # 配置默认值（完整 sdkconfig 为生成物，已忽略）
 ├── dependencies.lock           # 组件管理器锁定版本
 ├── .gitignore / .gitattributes # 忽略 build/sdkconfig/.claude 等；行尾统一 LF
-├── 需求/
-│   └── 需求文档.md              # LocalLife V1.4 产品功能需求
+├── DEVELOPMENT_PROGRESS.md / PROJECT_MEMORY.md / UI设计开发跟踪.md   # 本文件 / 全局坑表 / UI 单一事实源
+├── 需求/需求文档.md              # LocalLife V1.4 产品功能需求
+├── 设计/软件架构设计.md          # 软件架构 V1.1
+├── XueDING_UI_640x172_PNGs/    # 设计稿 PNG + XueDING_UI交互设计文档.md（V1.11）
+├── tools/                      # fonts/（字库生成脚本+README）/ nvs_scan.py / experiments/（存档实验代码）/ AXS15231B 手册 PDF
 ├── main/
-│   ├── main.c                  # 全部初始化 + LVGL 移植层
-│   ├── user_config.h           # 引脚定义与功能开关
-│   └── idf_component.yml       # 声明 lvgl/axs15231b/tca9554 依赖
-├── components/
-│   ├── i2c_bsp/                # I2C 总线初始化（总线0:外设, 总线1:触摸）+ 读写封装
-│   └── lcd_bl_pwm_bsp/         # 背光 LEDC PWM
+│   ├── main.c                  # 只做启动装配：按序初始化各组件、建 slow_tick 任务（LVGL 移植层在 bsp_lcd,main.c 零 lv_ 调用）
+│   ├── CMakeLists.txt
+│   └── idf_component.yml       # 声明 lvgl/axs15231b/tca9554/littlefs 依赖
+├── components/                 # 自研组件 21 个 + 厂商遗留 2 个（2026-12-08 按实况重画）
+│   ├── bsp_common/             # user_config.h（引脚定义,S1.1 自 main/ 移入）、bsp_task（PSRAM 栈 helper）、ll_lvgl_assert.h
+│   ├── bsp_lcd/                # 屏驱动 + LVGL 移植层（flush/软件旋转/触摸/背光 set_brightness）+ lv_mem_psram.c（LVGL 分配器走 PSRAM）
+│   ├── bsp_exio/               # TCA9554 IO 扩展器（LCD_RST/BL_EN/SYS_EN/TOUCH_INT）
+│   ├── bsp_rtc/ bsp_imu/ bsp_power/   # PCF85063 / QMI8658 / 电量 ADC·KEY1·BOOT 键·SYS_EN
+│   ├── i2c_bsp/ lcd_bl_pwm_bsp/       # 厂商遗留组件名未改（架构 §3 规划的 bsp_i2c/bsp_bl 改名未执行）
+│   ├── app_event/ app_storage/ app_net/ app_power/ app_motion/   # 平台服务 + 电源 + 姿态（均已实体化）
+│   ├── app_clock/ app_alarm/ app_timer/   # 时钟 / 闹钟 / 沙漏引擎（S2、U5 实体化）
+│   ├── app_reminder/ app_audio/ app_voice/ app_weather/ app_album/ app_scene/   # 空壳（各 13 行）,随阶段实体化
+│   └── app_ui/                 # LVGL 页面,组件内平铺文件（非子目录）：app_ui.c（主页 v1/夜间层/白层/横幅）、
+│       │                       #   app_ui_nav（横滑导航）、ui_home_cards、ui_page_hourglass、ui_page_alarms、
+│       │                       #   ui_page_settings、ui_panel_display、ui_panel_network、ui_style.h、boot_logo.c、fonts/
 └── managed_components/         # 构建依赖 vendor 化全量入库（git 管理）
     ├── lvgl__lvgl/             # LVGL 9.5.0，含 demos/；二次开发改这里，diff 可追溯
     ├── espressif__*/           # axs15231b / esp_lcd_touch / tca9554 等 5 个组件
@@ -147,7 +159,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 ### bsp_lcd 显示管线（S1.7 定稿，对后续开发重要）
 
 - **LVGL 逻辑横屏 640×172**：`lv_display_create(172, 640)` + `set_rotation(90/270)`，DIRECT **单**全帧 PSRAM 渲染缓冲（2026-11-20 定稿,原双缓冲 sync 漏拷根治,档案 §6.3）
-- **开机启动时序（V0.7）**：LVGL 初始化前先向面板直发全屏黑色（物理坐标顺序刷,~50ms）→ 再点亮背光（防开机花屏）。**时间线**：无开机图时"纯黑亮起 → 0.2~0.5s（LVGL 首帧+组件装配）→ 直接主界面"（设计行为,无闪烁）；有开机图时"纯黑亮起 → 数百 ms 内开机图出现 → 停留 3s → 主界面"。开机图接口在 app_ui（`BOOT_LOGO_ENABLE`/`BOOT_LOGO_IMG`,素材 640×172 横屏/RGB565/小端 C 数组 ~214KB,经 LVGL 管线自动旋转+字节序处理,当前 0 跳过）
+- **开机启动时序（V0.7）**：LVGL 初始化前先向面板直发全屏黑色（物理坐标顺序刷,~50ms）→ 再点亮背光（防开机花屏）。**时间线**：无开机图时"纯黑亮起 → 0.2~0.5s（LVGL 首帧+组件装配）→ 直接主界面"（设计行为,无闪烁）；有开机图时"纯黑亮起 → 数百 ms 内开机图出现 → 停留 3s → 主界面"。开机图接口在 app_ui（`BOOT_LOGO_ENABLE`/`BOOT_LOGO_IMG`,素材 640×172 横屏/RGB565/小端 C 数组 ~214KB,经 LVGL 管线自动旋转+字节序处理;**当前 =1——用户实物素材 `boot_logo.c` 已于 2026-11-19 接入并定稿,不再改**）
 - **驱动契约（硬约束）**：AXS15231B QSPI 的 `draw_bitmap` 只支持"从 y=0 起、块间连续的顺序流式写"（RASET 实测无效、y>0 为 0x3C 续写）——任意脏区直写会花屏。驱动源码已加注释
 - **flush 前缀刷**：从物理块 0 顺序刷到**最深块（2026-11-20 起两方向统一全量 10 块,消除 270 短前缀行为不对称,§6.3）**；每块做 tile 旋转（16×16 转置，源行连续读、目标写 PSRAM 中转缓冲，顺带 RGB565 大端交换——绝不能原地改渲染缓冲,它是 LVGL 的渲染目标本体）；双缓冲乒乓（两块 22KB 中转缓冲 2026-11-21 起在 PSRAM;但 esp_lcd 发送时 SPI 驱动仍在内部 RAM 中转 22.5KB,见 §6.9），旋转与传输重叠。早期实测从整帧 PSRAM 旋转 148ms/帧 优化到 ~20ms/帧;**2026-11-28 实测每帧约 38ms**（每次都发全部 10 块）
 - **触摸**：read_cb 供**物理面板坐标** `ph=(ty, 639-tx)`（四角实测标定，USB-左横拿恒成立），LVGL 的 `lv_display_rotate_point` 自动转逻辑坐标（`lv_indev.c:743`）
@@ -825,7 +837,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 1. **变更记录追加**——进度文档 §8 按日追加（一直在做,勿断）。
 2. **状态区回扫**——进度 §5 大表行状态/日期、§6.2 待办勾销、各文档**版本号引用**（UI 跟踪头部与 §2 的"规范 V1.x/架构 V0.x"等）。变更记录是追加型,状态区是回填型——只追加不回填会累积陈旧（实测积压 5 天的"未开始"行）。
 3. **关键词残留 grep**——用本次变更的核心词（如"竖放→翻转"）扫全部自有 md,表格行/概述条款最易漏。
-4. **收工前全面自查**——用户说收工时,按当前进度检查**所有文档**是否同步（不只是本次任务涉及的;实现完成的要在架构组件树/跟踪 U 行/需求变更记录标注;临时方案的"临时"性质要在关键约束标注）。逐文档核对而非只查 PROJECT_MEMORY。
+4. **收工前全面自查**——用户说收工时,按当前进度检查**所有文档**是否同步（不只是本次任务涉及的;实现完成的要在架构组件树/跟踪 U 行/需求变更记录标注;临时方案的"临时"性质要在关键约束标注）。逐文档核对而非只查 PROJECT_MEMORY。**2026-12-08 补:逐文档 = 逐章节**——此前自查都是"围绕当天改动"扫关键词和相关状态区,12-07 自查后 12-08 通读仍查出 18 处从未对过代码的早期章节（PROJECT_MEMORY #80）。做法:每份文档按章节顺序过;设计稿性质的章节（架构 §11x/§13 风险表、需求各模块、规范各页）逐条对照代码标"实况/已消解/未实装/已作废";组件树/引脚表/任务表这类结构事实按实际目录与代码核。**回答"文档是否最新"必须基于内容核对——git 干净、mtime 新 ≠ 内容正确。**
 
 **并：声称"已记录/记入教训"前必须已写入文件——说了不等于记了。**
 
@@ -846,6 +858,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 | 日期 | 变更内容 |
 |------|----------|
+| 2026-12-08 | **文档全面核对（用户要求"再检查一遍";六份文档逐章通读 + 逐条对照代码核实,纯文档无代码改动）**——12-07 收工自查之后仍查出 20 处不符并全部改正,根因与整改见 PROJECT_MEMORY #80。①进度:头部需求版本 V1.2→V1.4;§3 `user_config.h` 路径 main/→components/bsp_common/、麦克风"待确认"→已确认（原与 §6.1① 自相矛盾）、`Rotated` 标为无引用死开关;§4 代码树按实况重画（main.c 不含 LVGL 移植层、components 23 个目录、app_ui 内平铺文件、补 tools/ 与三份文档）、开机图"当前 0 跳过"→已接入 =1。②UI 跟踪 §4 缺失稿表销账三行（新建闹钟页 ✅ U4 / 沙漏运行态 ✅ U5 / 夜灯页 🚫 U6）。③需求:§9 RTC 断电走时"需验证"→已通过（S2.1）、§1 卡片视觉"待设计"→三卡已定稿。④架构 11 处:§2 去掉已取消的"状态栏";§3 组件树重画（补 bsp_exio 与 app_ui 内各文件,ui_* 非子目录,bsp_i2c/bsp_bl 改名未执行,bsp_power USB 检测口径,空壳标注）;§4 TIME_SYNCED 载荷补 bsp_rtc_datetime_t;§5 net 栈 6KB→4KB 且不钉核（与 §9 对齐）;§7.2 补 `display` 键、`settings` 去掉已拆出项;§10 去"沿用 Rotated";§11b GPIO16"USB 在线检测"→电压沿（GPIO16 是 KEY1）;§11c/§12"局部刷新硬依赖"标实况不成立;§13 ⑬⑮ 标消解;头部补注按时间正序重排 + 12-08 补注。⑤交互规范 3 处:§3.1 加 `#E8EAED` 注（夜间页时间色=v1 遗留,用户定保留不改代码）、§4.1 开机页标"已由实物图定稿,淡入淡出作废"、§4.3 页点 z 序补夜间页。⑥PROJECT_MEMORY:#65 lv_mem.c→misc/lv_event.c,新增 #80。**核对通过项**:六份文档的版本引用（需求 V1.4/交互 V1.11/架构 V1.1）、夜间页口径、7 页顺序、内存数字、bin 号交叉一致 |
 | 2026-12-07 | **夜间页电量显示:三版试做后停用（未采用;详记 §6.9 十六"当晚追加"）**。用户想加电量显示防忘充电:①左下角 16px 小字 → "看不到";②左右各 8 根中心对称电量柱（用户想法,先复述理解+确认细节再做）→ 改口径;③与时钟同色、从下往上、线性刻度的白柱 → "感觉不协调"。**最终夜间页仍只显示时间**;③的代码完整保留在 `app_ui.c` 的 `NT_BATT_BARS` 开关后（置 1 即恢复,已验证零告警）,定稿值留档交互规范 7.5。期间板子被拔去电池测试,COM9 消失属正常（插回即恢复）。bin `0x2e70f0`（夜间页内容与只显示时间版相同,零告警）;日志复核 5.4s 进主页 → 32.5s 进夜间,零异常。文档:需求 §7/交互规范 7.5 留档/架构 §10/UI 跟踪 §3.3·U12·§6/进度 §6.9 十六·本表/PROJECT_MEMORY #79。**收工自查**:六份文档逐份回扫,夜间页"只显示时间/电量柱已停用/开关恢复方法"口径一致,帧耗时与内存数字未变;查出并改正 3 处我自己写错的数——电压抖动范围原写"4179↔4222"（把两次不同时间的抓 log 混在一起）,按 17:57 那份日志改为"4179↔4188mV,满电线 4180"（PROJECT_MEMORY #79/§6.9 十六/app_ui.c 注释各一处）;改后重建,镜像 sha256 与板上固件完全一致（`d40c73f7…`,bin `0x2e70f0`）,无需重烧。**提交后 HEAD 重建复核**:提交 `44a92a2` 后重建重烧,开机 `App version: 44a92a2`（无 -dirty）→ `cred loaded` 6.7s 拿 IP → 8.2s 对时 CONNECTED → 5.5s UI 就绪进主页 → 32.6s 进夜间页,零 Guru/assert;bin 仍 `0x2e70f0`,**板上固件=仓库 HEAD** |
 | 2026-12-07 | **收工自查（U12 定稿后逐文档回扫,纯文档无代码）**,改掉的陈旧/不符处:①需求 §四 姿态交互仍写"晃动板子打开小夜灯"（12-03 已取消）→ 划掉并注明;②交互规范 4.3 切页动画仍写"180～220 ms"（代码与 §6.1 均为 280ms+缓出）→ 对齐;2.3 字体规范补落地字号、6.3 特殊动画补"夜间页瞬时切换"、7.1 补夜间页;③进度 §2 `sdkconfig.defaults` 要点漏 `CONFIG_LV_USE_CUSTOM_MALLOC` 与颜色格式裁剪 → 补;push 命令补 `-c http.sslBackend=openssl`（#45）;补抓日志相对路径坑（#77）;§6.2"为语音腾内部 RAM"余量停在 128,107 → 补 189,111（12-04）/188,943（12-07）;§5 #14 剩余项漏 U3a/U8 天气页 → 补;§1 模块 7 补夜间主题页;④UI 跟踪 §2"交互设计规范 V1.6""页面切换 180~220ms""`#101418` 待统一"三项陈旧 → V1.11/280ms/已无残留;U1 行"2026-12-03 起 8 页"→ 7 页;U7.0"夜间模式将来做全屏再升级"补"已定覆盖层,无需升级";⑤架构 §11d 状态机表"在时段内 但 不在时段"笔误 → "在夜间 但 已出时段";§7.6 字体补落地清单;§1 资源约束补 12-07 复测;⑥PROJECT_MEMORY §1a"主页 v1 勿删"红线标注作废（依据用户 12-07 定稿）;内部 RAM 总账补 12-07 行;"拖动归属"约束补夜间页。未动代码,板上固件仍为 `0x2e70e0` |
 | 2026-12-07 | **U12 夜间主题落地（UI 跟踪 U12;需求升 V1.4/交互规范升 V1.11/架构升 V1.1;详记 §6.9 十六）**:①`app_ui.c` 新增 `night_layer_*`——top layer 整屏夜间页覆盖层,进入夜间模式盖在当前页面上、触摸一下拿开原样恢复,亮度与页面同一时刻切换;订阅 `LL_EV_NIGHT_MODE` 挂/收 + 常驻 1s `night_poll` 自愈（事件拿锁失败最多滞后 1s）;夜间页吃触摸 + 拖动归属标;隐藏时 timer 挂起;②夜间页内容四轮真机定稿:只放一个居中的 160px 时间（`font_noto_num_160` 新字库,192px 版嫌大已删）,时/冒号/分三个定宽 label 防冒号闪烁抖动,y=11、冒号再抬 18px 对齐数字中心;原"主页 v1 深色版式作夜间基准"方案作废,日期/星期/闹钟/电池均不显示;③开机行为:先正常显示页面,30s 后进夜间（曾做"开机即夜间页",用户改回）;`app_clock_init` 末尾先读一次 RTC（主页开机首秒不再 `--:--`）保留;④`app_alarm_next()` 下一条闹钟按周几规则进引擎,主页时钟卡 🔔 行改用（修"周五晚上把工作日闹钟当下一条"）;⑤`tools/fonts` 工具链落档（便携 node+lv_font_conv 在 `.tools/` 不入库）。真机验收:开机→30s 进夜间→触摸退出→再进,flush perf 同级;夜间页版式用户目视通过（横幅/小夜灯盖在其上为 z 序推断,未单独目视）。bin `0x2e70e0`。**提交后 HEAD 重建复核**:提交 `c6859e6` 后重建重烧,开机 `App version: c6859e6`（无 -dirty）、`cred loaded` → 5.8s 拿 IP → 6.5s 对时 CONNECTED → 32.5s 进夜间,零 Guru/assert;bin 仍 `0x2e70e0`,**板上固件=仓库 HEAD**。提交前二次自查另修了 6 处过时的代码注释（app_ui 文件头/主页段/夜间层段、app_power.h、app_alarm.h、ui_home_cards.c——还写着"布局勿改/夜间基准样式/时钟卡与夜间层共用"） |
