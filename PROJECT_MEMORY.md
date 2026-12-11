@@ -210,7 +210,7 @@ LWIP_TCPIP_TASK_STACK_SIZE=2048     # 3072→2048
 | 写入者 | namespace | 实测键 | 说明 |
 |---|---|---|---|
 | `app_storage`（我们,storage_task 唯一自研写入路径） | `ll`（idx4） | `alarms` | blob **32B** 整表快照;每次写 = BLOB_IDX 1 条 + 数据 2 条 = **96B** |
-| 同上（2026-12-03 新增,U12a） | `ll`（idx4） | `display` | blob **5B**（`ll_display_cfg_t`:normal_pct/night_pct/night_en/night_start_h/night_end_h,各 u8）,人工级写（滑条松手/开关/滚轮各一次）;读回长度不符即用默认 `{100,30,false,22,7}` |
+| 同上（2026-12-03 新增,U12a） | `ll`（idx4） | `display` | blob **5B**（`ll_display_cfg_t`:normal_pct/night_pct/night_en/night_start_h/night_end_h,各 u8）,人工级写（滑条松手/开关/滚轮各一次;**异步写、值没变不写**——2026-12-11 起对齐 `audio` 行的做法,原为同步写且只点没拖也写）;读回长度不符即用默认 `{100,30,false,22,7}` |
 | 同上（2026-12-04 新增,U8 配网） | `ll`（idx4） | `wifi_cred` | blob **98B**（`ssid[33]+password[65]`,**单组**凭证,`app_net_set_cred/forget` 经 storage_task 写,人工级写）;读回长度不符或 ssid 首字节为 0 = 未配置,不连;**驱动自己的配置不再落盘**（`nvs_enable=false`,下一行 nvs.net80211 的 26 键自此不再更新,旧条目残留属正常） |
 | 同上（2026-12-10 新增,S3 音频） | `ll`（idx4） | `audio` | blob **2B**（`{sys_vol, alarm_vol}` 各 u8 0~100,默认 {100,100};读回长度不符或越界即用默认）;声音页滑条松手**异步写**（界面任务栈在 PSRAM,只入队不等待）,只点没拖不写;按条目格式推算每次写 = BLOB_IDX 1 条 + blob 头条目 1 条 + 数据 1 条 = 96B（头条目 32B + 数据按 32B 取整,已对 IDF 源码 `nvs_page.cpp` writeItem / `nvs_storage.cpp` writeMultiPageBlob 核过,原记 64B 漏算头条目）,**未 dump 复测** |
 | 同上（已删除,仅余物理残骸） | `ll`（idx4） | `st_test` | **逻辑上早已清除**：§6.9 五自测结束即 `erase_key`;dump 中 4 条残骸（p5 e41/e51/e52/e62）状态位全为 `0b00`(Erased),物理字节待 NVS GC 回收。旧版 `nvs_scan.py` 未解析状态位图曾误报为有效键（2026-12-02 修正,见 #49） |

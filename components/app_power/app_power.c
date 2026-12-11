@@ -14,6 +14,8 @@
  * 灯亮=背光 PWM 极限（duty 0,非 100% 档）+ UI 整屏白层（吃掉触摸）;灯亮期间夜间模式冻结（计时不进不出、
  * 触摸也不退）,关灯按原状态恢复;低电强制关机前先关灯;重启不恢复。 */
 
+#include <string.h>
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -67,6 +69,8 @@ static uint32_t s_preview_ms = 0;
 static bool s_nightlight = false;       /* 小夜灯（U6）:默认关,重启不恢复 */
 static bool s_boot_key_disabled = false; /* BOOT 键开机读低 → 禁用夜灯键（接线异常保险） */
 
+static ll_display_cfg_t s_saved;         /* 最近一次交给 storage_task 落盘的配置:与之相同就不写（见 display_save） */
+
 static uint32_t now_ms(void)
 {
     return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
@@ -90,15 +94,24 @@ static void display_load(void)
         if (t.night_end_h > 23) t.night_end_h = 7;
         s_cfg = t;
     }
+    s_saved = s_cfg;                      /* 开机读到的（或默认的）即视为已在盘上 */
     ESP_LOGI(TAG, "display cfg: normal %u night %u, night %s %02u:00-%02u:00",
              s_cfg.normal_pct, s_cfg.night_pct, s_cfg.night_en ? "on" : "off",
              s_cfg.night_start_h, s_cfg.night_end_h);
 }
 
+/* 落盘:与上次已落盘的值相同就不写——只点一下滑条没拖、开关拨回原位、滚轮停回原位,都不产生 flash 写。
+ * 异步写:界面任务只入队不等待,真正写的是 storage_task（2026-12-11 用户同意,对齐声音音量的做法;
+ * 此前是同步等,写的几毫秒界面任务停在松手事件里） */
 static void display_save(void)
 {
-    esp_err_t err = app_storage_nvs_set_blob(DISP_NS, DISP_KEY, &s_cfg, sizeof(s_cfg));
-    if (err != ESP_OK) ESP_LOGE(TAG, "save display cfg failed: %s", esp_err_to_name(err));
+    if (memcmp(&s_cfg, &s_saved, sizeof(s_cfg)) == 0) return;
+    esp_err_t err = app_storage_nvs_set_blob_async(DISP_NS, DISP_KEY, &s_cfg, sizeof(s_cfg));
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "save display cfg failed: %s", esp_err_to_name(err));
+        return;                           /* 没入队成功:s_saved 不动,下次改动会再写 */
+    }
+    s_saved = s_cfg;                      /* 落盘结果由 storage_task 记日志 */
 }
 
 /* 时段判定:起<止 区间内;起>止 跨午夜;起==止 全天 */

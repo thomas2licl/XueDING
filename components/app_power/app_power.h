@@ -19,7 +19,7 @@ extern "C" {
  *    触摸退出后本次夜间时段内不再自动进入（出时段/改设置后恢复）。
  *  短按与长按分界:按住满 2s 关机（不等松手）,800ms~2s 之间松手不动作;开机 3s 后才监听按键。
  * 进入/退出发 LL_EV_NIGHT_MODE（bool）:app_ui 订阅挂/收夜间覆盖层（U12,2026-12-07）;场景联动待 S6。
- * 显示配置存 NVS `ll/display`（经 app_storage）。IMU 震动退出待 app_motion 扩展。
+ * 显示配置存 NVS `ll/display`（经 app_storage,异步写、值没变不写）。IMU 震动退出待 app_motion 扩展。
  * 小夜灯（U6,2026-12-03 用户定）:BOOT 键长按 2s 开/关（key_task 内检测）,任意页面生效;
  * 灯亮=背光 PWM 极限（bsp_lcd_set_brightness_max,duty 0,非 100% 档）,夜间模式冻结,关灯恢复原档;开/关广播 LL_EV_NIGHTLIGHT_STATE（bool）,
  * UI 订阅挂/收整屏白层;重启不恢复;低电强制关机前先关灯。 */
@@ -52,7 +52,8 @@ bool app_power_is_night(void);
  * 小夜灯亮着时不退（夜间冻结）,只刷新活动时间 */
 void app_power_notify_activity(void);
 
-/* 松手:写入配置并落 NVS;预览值再保持 2s,之后按当前模式恢复到对应档的亮度
+/* 松手:写入配置并落 NVS——异步写、界面任务不等待;与已落盘的值相同就不写（只点没拖不产生 flash 写）;
+ * 预览值再保持 2s,之后按当前模式恢复到对应档的亮度
  * （两根滑条拖动都实时预览,不管当前是否处于该档——2026-12-03 用户定） */
 void app_power_set_brightness(uint8_t pct, bool night_slot);
 /* 拖动预览:只改背光不落盘,2s 内 tick 不覆盖 */
