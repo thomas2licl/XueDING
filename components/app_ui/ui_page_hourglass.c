@@ -1,4 +1,4 @@
-/* ui_page_hourglass — 沙漏页（U5,一级页 7/9,2026-11-20 交互定稿）
+/* ui_page_hourglass — 沙漏页（U5,一级页 3/7,2026-11-20 交互定稿）
  *
  * 布局:
  *   左:沙漏 canvas 120x136（页面同底色+白描边白沙,上下盖板+收腰双腔）
@@ -7,7 +7,7 @@
  * 交互(2026-11-20 定稿):
  *   设置态沙全沉下腔(上空下满);**翻转设备启动**——横放掉头 90↔270 时方向自适应
  *   转屏的同一事件触发(物理上=倒置沙漏,视觉'翻过来就开漏'),运行中翻转不响应;
- *   手动"开始倒计时"按钮并存;暂停/取消/重来仅按钮。滴滴提示音 S3 接入。 */
+ *   手动"开始倒计时"按钮并存;暂停/取消/重来仅按钮。滴滴提示音由 app_audio 订阅事件播（S3,2026-12-10）。 */
 
 #include <math.h>
 #include <stdio.h>
@@ -48,7 +48,7 @@ static lv_obj_t *s_btn_cancel;        /* 取消（运行态右半） */
 static lv_timer_t *s_ui_timer;
 static uint32_t s_sel_min = 5;
 static int s_sel_idx = 2;
-static bool s_ever_started = false;    /* 倒计时过(≥1 次):设置态下腔从平铺80%变为锥形85% */
+static bool s_ever_started = false;    /* 倒计时过(≥1 次):设置态下腔从平铺60%变为锥形60% */
 static ll_timer_state_t s_last_ui_state = (ll_timer_state_t)-1;
 static uint32_t s_last_ui_remain = 0xFFFFFFFF;
 
@@ -268,7 +268,7 @@ static void ui_tick_cb(lv_timer_t *t)
 /* ------------------------------------------------------------------ */
 /* 按钮与事件                                                           */
 /* ------------------------------------------------------------------ */
-/* 统一启动入口:置"计时过"标志(设置态沙型从平铺80%切换为锥形85%的依据) */
+/* 统一启动入口:置"计时过"标志(设置态沙型从平铺60%切换为锥形60%的依据) */
 static void start_countdown(void)
 {
     if (app_timer_start(s_sel_min * 60) == ESP_OK) s_ever_started = true;
@@ -351,7 +351,7 @@ static void on_fired(void *arg, esp_event_base_t base, int32_t id, void *data)
         }
         bsp_lcd_unlock();
     }
-    /* TODO S3:滴滴提示音 */
+    /* 滴滴提示音不在这里放:app_audio 自己订阅 TIMER_FIRED 播（S3,2026-12-10）,界面不参与 */
 }
 
 /* ------------------------------------------------------------------ */
@@ -380,7 +380,7 @@ lv_obj_t *ui_hourglass_create(void)
     lv_obj_set_style_bg_color(s_scr, lv_color_hex(UI_COL_BG), 0);
     lv_obj_clear_flag(s_scr, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* 左:沙漏（120x136,y18~154 居左;初始=上空+下腔平铺80%） */
+    /* 左:沙漏（120x136,y18~154 居左;初始=上空+下腔平铺60%） */
     s_canvas = lv_canvas_create(s_scr);
     lv_canvas_set_buffer(s_canvas, s_canvas_buf, HG_W, HG_H, LV_COLOR_FORMAT_RGB565);
     lv_obj_align(s_canvas, LV_ALIGN_TOP_LEFT, 24, 18);

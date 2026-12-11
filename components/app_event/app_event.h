@@ -23,6 +23,7 @@ typedef enum {
     LL_EV_ALARM_FIRED,        /* 闹钟触发（载荷: 闹钟 id） */
     LL_EV_ALARM_SNOOZE,       /* 贪睡 */
     LL_EV_ALARM_CHANGED,      /* 闹钟列表变更（增删改/单次触发自删;无载荷,订阅者重读列表） */
+    LL_EV_ALARM_STOPPED,      /* 闹钟停铃（无载荷;手动停/30s 超时自停都发,与 ALARM_FIRED 成对;2026-12-10 S3:app_audio 据此停提示音） */
     LL_EV_REMINDER_FIRED,     /* 提醒触发 */
     LL_EV_TIMER_FIRED,        /* 沙漏倒计时结束 */
     LL_EV_TIMER_STATE,        /* 倒计时状态变化（运行/取消） */
@@ -45,7 +46,7 @@ typedef enum {
     LL_EV_NIGHTLIGHT_STATE,   /* 小夜灯开/关 */
     LL_EV_ORIENTATION,        /* 左横/右横方向变化 */
     LL_EV_GESTURE_STANDUP,    /* 竖放手势（仅沙漏页待机时发布） */
-    LL_EV_GESTURE_SHAKE,      /* 晃动手势（仅夜灯页且灯关时发布） */
+    LL_EV_GESTURE_SHAKE,      /* 晃动手势（事件保留,当前无发布者——原定的夜灯独立页已取消,手势识别为后续阶段） */
 
     LL_EV_MAX
 } ll_event_id_t;

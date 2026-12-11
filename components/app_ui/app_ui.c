@@ -28,6 +28,7 @@
 #include "ui_home_cards.h"
 #include "ui_page_hourglass.h"
 #include "ui_page_settings.h"
+#include "ui_page_sound.h"
 
 /* ============ 开机图（2026-11-19 素材已接入）============
  * 素材 2048×768 PNG → 640×172 RGB565 小端（转换脚本处理,见 boot_logo.c 注释）,
@@ -171,7 +172,8 @@ static void home_timer_cb(lv_timer_t *t)
 /* 响铃横幅（2026-12-03 起挂 top layer,所有页面可见可停——原为主页 screen 子对象,
  * 滑到别的页既看不到也停不了,只能等 30s 自停;用户要求全页面显示。
  * 显示=LL_EV_ALARM_FIRED 事件持锁立即弹;隐藏=常驻 1s timer 轮询 is_ringing
- * （自停/停铃后收起）,timer 不随页面暂停。S3 音频接入后升级为全屏响铃页（U13） */
+ * （自停/停铃后收起）,timer 不随页面暂停。响铃提示音由 app_audio 订阅 ALARM_FIRED/ALARM_STOPPED
+ * 起停（2026-12-10）,横幅只管显示;全屏响铃页（U13）是否升级待定 */
 /* ------------------------------------------------------------------ */
 static lv_timer_t *s_banner_timer;
 static void alarm_stop_btn_cb(lv_event_t *e);      /* 前向(定义在事件回调区) */
@@ -556,14 +558,13 @@ static void night_layer_create(void)
 /* ------------------------------------------------------------------ */
 static lv_obj_t *ph_weather(void)  { return app_ui_nav_placeholder("天气",  LV_SYMBOL_GPS); }
 static lv_obj_t *ph_reminders(void){ return app_ui_nav_placeholder("提醒",   LV_SYMBOL_LIST); }
-static lv_obj_t *ph_sound(void)    { return app_ui_nav_placeholder("声音",   LV_SYMBOL_AUDIO); }
 static lv_obj_t *ph_photos(void)   { return app_ui_nav_placeholder("相册",   LV_SYMBOL_IMAGE); }
 
 static const ui_page_def_t k_pages[UI_PAGE_COUNT] = {
     { .name = "主页",  .create = home_v2_create, .on_show = home_v2_on_show, .on_hide = home_v2_on_hide },
     { .name = "天气",  .create = ph_weather },
     { .name = "沙漏",  .create = ui_hourglass_create, .on_show = ui_hourglass_on_show, .on_hide = ui_hourglass_on_hide },   /* 2026-12-03 闹钟迁入设置后升为第 3 页,UI_PAGE_IDX_HOURGLASS 同步 */
-    { .name = "声音",  .create = ph_sound },
+    { .name = "声音",  .create = ui_sound_create, .on_show = ui_sound_on_show },   /* S3 第一版:两根音量滑条（2026-12-10）;正式声音页（白噪音+动画）另做 */
     { .name = "相册",  .create = ph_photos },
     { .name = "提醒",  .create = ph_reminders },
     { .name = "设置",  .create = ui_settings_create, .on_show = ui_settings_on_show },   /* U7:闹钟面板在内,新建闹钟为二级页;夜灯页已取消（U6 按键触发） */
@@ -587,8 +588,9 @@ esp_err_t app_ui_init(void)
     app_event_subscribe(LL_EV_NIGHT_MODE, on_night_mode, NULL);
 
     /* 初值同步（2026-11-26 真机踩坑）:WiFi 可能在界面建好前就已连上（开机日志
-     * got ip 3.3s / UI ready 5.3s）,那次 NET_STATE 无人订阅即丢失,s_wifi_ok 永远
-     * 停在 false——时钟卡叹号滑走再滑回也不消失。订阅后立即查一次当前状态补上。 */
+     * got ip 3.3s / UI ready 5.3s——某次开机的样例值,随环境变化）,那次 NET_STATE
+     * 无人订阅即丢失,s_wifi_ok 永远停在 false——时钟卡叹号滑走再滑回也不消失。
+     * 订阅后立即查一次当前状态补上。 */
     /* 本函数由 main 持 LVGL 锁调用（main.c: bsp_lcd_lock(-1) → app_ui_init）,不可再拿
      * 同一把锁——bsp_lcd_lock 不可重入,自己等自己 200ms 超时后静默跳过
      * （2026-11-26 首版修复栽在此处:日志打了 connected,初值却没写进去） */

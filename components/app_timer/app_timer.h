@@ -13,7 +13,7 @@ extern "C" {
  * 时长 ≤30min;状态变化广播 LL_EV_TIMER_STATE（载荷 ll_timer_state_t）;
  * 倒计时归零广播 LL_EV_TIMER_FIRED 并进入 DONE 态。
  * 引擎独立于 UI：页面隐藏计时照跑,UI 只查询/订阅刷新。
- * 提示音（滴滴）S3 音频接入,当前仅事件+屏幕提示。 */
+ * 提示音（滴滴）由 app_audio 订阅 LL_EV_TIMER_FIRED 播放（系统音量档响一轮,2026-12-10 接入）。 */
 
 #define LL_TIMER_MAX_S   (30u * 60u)   /* 最长 30 分钟（需求 §8） */
 

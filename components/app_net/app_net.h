@@ -14,7 +14,7 @@ extern "C" {
  *
  * 凭证:单组 SSID/密码存 NVS `ll/wifi_cred`（经 app_storage）,没凭证不连（硬编码热点已删）;
  *      设置 → 网络 面板经 app_net_set_cred 保存并立即连接,app_net_forget 清除。
- * 状态机（五种,变化时广播 LL_EV_NET_STATE,载荷 uint8_t = app_net_state_t）:
+ * 状态机（六态,含"未配置";变化时广播 LL_EV_NET_STATE,载荷 uint8_t = app_net_state_t）:
  *   UNCONFIGURED 未配置 | CONNECTING 连接中（驱动几秒内必出结果,不另设超时）
  *   | CONNECTED 已连接（拿到 IP 且 SNTP 对上时）| NO_INTERNET 无网络（拿到 IP 60s 没对上时,
  *   不重连,每 10 分钟 esp_sntp_restart 重探）
@@ -23,7 +23,7 @@ extern "C" {
  *     驱动对错密码的报法是 15 → 205 交替,2026-12-04 真机）。
  *   边缘:关联后 30s 拿不到 IP（DHCP 卡住）按一次失败进退避。
  * 线程纪律:所有 WiFi 驱动 API 只在内部栈的 net 工作任务里调（LVGL/事件/PSRAM 栈任务只发
- *   命令）——esp_wifi_set_config 会同步写驱动的 nvs.net80211,扫描阻塞 3~5s 也不能在 UI 任务。
+ *   命令）——扫描阻塞 3~5s 不能在 UI 任务（驱动配置 nvs_enable=false,凭证不进驱动的 nvs.net80211）。
  * SNTP 同步成功发 LL_EV_TIME_SYNCED（app_clock 写 RTC）;扫描完成发 LL_EV_WIFI_SCAN_DONE
  *   （载荷 uint16_t 数量）。 */
 

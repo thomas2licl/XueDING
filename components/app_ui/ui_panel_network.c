@@ -377,7 +377,7 @@ static void scan_list_release(void);    /* 定义在面板段（变量在后）:
 static void kb_open(const char *ssid)
 {
     /* 先释放扫描列表行再建键盘:两者叠加超出 LVGL 池（2026-12-04 真机:61KB 池,开机 31KB + 列表 12 行
-     * + 键盘 32 键 → lv_malloc 返回 NULL → LV_ASSERT_NULL 的 while(1) 把 LVGL 任务挂死）。
+     * + 键盘 31 键 → lv_malloc 返回 NULL → LV_ASSERT_NULL 的 while(1) 把 LVGL 任务挂死）。
      * 列表下次扫描会重建,丢掉无妨 */
     scan_list_release();
     if (s_kb == NULL) kb_create();

@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-/* 沙漏页（一级页 3/8,U5）——设置态档位/运行态漏沙联动;翻转启动（本页待机时） */
+/* 沙漏页（一级页 3/7,U5）——设置态档位/运行态漏沙联动;翻转启动（本页待机时） */
 lv_obj_t *ui_hourglass_create(void);
 void ui_hourglass_on_show(void);
 void ui_hourglass_on_hide(void);

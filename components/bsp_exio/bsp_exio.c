@@ -30,6 +30,10 @@ esp_err_t bsp_exio_init(void)
                                             EXAMPLE_EXIO_PIN_BL_EN | EXAMPLE_EXIO_PIN_LCD_RST |
                                             EXAMPLE_EXIO_PIN_SYS_EN | EXAMPLE_EXIO_PIN_NS_MODE,
                                             IO_EXPANDER_OUTPUT));
+    /* NS_MODE = 功放（NS4150B）使能,高有效。输出寄存器上电/建句柄默认全 1,方向一改成输出就是高——
+     * 这里立刻拉低:从开机到第一次出声之间功放保持关（2026-12-11 补;此前这段时间功放是开着的）。
+     * 之后由 bsp_codec_pa_set 每次出声前开、收尾后关 */
+    ESP_ERROR_CHECK(esp_io_expander_set_level(s_io_expander, EXAMPLE_EXIO_PIN_NS_MODE, 0));
     ESP_ERROR_CHECK(esp_io_expander_set_level(s_io_expander, EXAMPLE_EXIO_PIN_BL_EN, 0));
     ESP_ERROR_CHECK(esp_io_expander_set_level(s_io_expander, EXAMPLE_EXIO_PIN_LCD_RST, 1));
     /* SYS_EN 拉高自锁保持供电（电池供电时防止上电即断电） */

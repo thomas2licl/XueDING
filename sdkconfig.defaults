@@ -1,5 +1,5 @@
 # This file was generated using idf.py save-defconfig. It can be edited manually.
-# Espressif IoT Development Framework (ESP-IDF) 5.4.2 Project Minimal Configuration
+# Espressif IoT Development Framework (ESP-IDF) 5.5.4 Project Minimal Configuration
 #
 CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
@@ -38,7 +38,7 @@ CONFIG_LV_THEME_DEFAULT_TRANSITION_TIME=80
 # WiFi+lwIP 可迁移分配进 PSRAM(2026-11-21:LVGL DMA 占内部 RAM 后 esp_wifi_init NO_MEM)
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 
-# WiFi 缓冲裁剪(2026-11-21:LVGL DMA 占内部 RAM,静态 RX 10→4/动态 32→8/AMPDU 关——对时场景吞吐无关紧要)
+# WiFi 缓冲裁剪(2026-11-21:LVGL DMA 占内部 RAM,静态 RX 10→2/动态 32→8/AMPDU 关——对时场景吞吐无关紧要)
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=2
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
 # CONFIG_ESP_WIFI_AMPDU_TX_ENABLED is not set
@@ -62,3 +62,18 @@ CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
 # CONFIG_LV_DRAW_SW_SUPPORT_L8 is not set
 # CONFIG_LV_DRAW_SW_SUPPORT_AL88 is not set
 # CONFIG_LV_DRAW_SW_SUPPORT_I1 is not set
+
+# 板载 codec 驱动库 esp_codec_dev（2026-12-10 S3 音频接入）:库 Kconfig 共 12 种 codec 开关,
+# 默认开 10 种（ZL38063/CJC8910 默认关）;本板只有 ES8311（播放）+ ES7210（录音,语音阶段再开）
+# ——本文件只留 ES8311,其余关掉省 flash。
+# 新增 codec 型号时在此放开对应开关（否则 bsp_codec.c 调的 es8311_codec_new 等型号入口编译/链接不到驱动）
+CONFIG_CODEC_ES8311_SUPPORT=y
+# CONFIG_CODEC_ES7210_SUPPORT is not set
+# CONFIG_CODEC_ES7243_SUPPORT is not set
+# CONFIG_CODEC_ES7243E_SUPPORT is not set
+# CONFIG_CODEC_ES8156_SUPPORT is not set
+# CONFIG_CODEC_AW88298_SUPPORT is not set
+# CONFIG_CODEC_ES8389_SUPPORT is not set
+# CONFIG_CODEC_ES8374_SUPPORT is not set
+# CONFIG_CODEC_ES8388_SUPPORT is not set
+# CONFIG_CODEC_TAS5805M_SUPPORT is not set

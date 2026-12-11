@@ -12,12 +12,12 @@ extern "C" {
 
 /* app_alarm — 闹钟引擎（S2.3 实体化）
  * 1s 周期比对 app_clock 缓存时间,命中 → LL_EV_ALARM_FIRED（载荷 int32 闹钟 id）
- * → 进入响铃状态（S2.3 屏幕/日志提醒,音频响铃 S3 接入;贪睡 S2.4 UI 接入）。
+ * → 进入响铃状态（屏幕横幅 + 音频响铃——app_audio 订阅事件播,S3 2026-12-10 接入）。
  * 增删改/单次触发自删 → LL_EV_ALARM_CHANGED（无载荷,UI 重读列表,2026-12-02）。
  * 闹钟存 NVS（经 storage_task 统一读写,app 层不直接调用 nvs_*）,断电/重启不丢。 */
 
 #define APP_ALARM_MAX      8       /* 最多闹钟条数 */
-#define APP_ALARM_RING_S   30      /* 无操作自动停铃秒数（S2.4 UI 接入停止/贪睡） */
+#define APP_ALARM_RING_S   30      /* 无操作自动停铃秒数（UI 横幅"停止"已接入;贪睡未做） */
 
 typedef enum {
     LL_ALARM_ONCE = 0,      /* 单次:触发后自动删除 */
@@ -49,7 +49,8 @@ int      app_alarm_get_with_ids(ll_alarm_t *out, int *ids, int max);
  * 主页时钟卡 🔔 行用（2026-12-07）;此前时钟卡自己只比时刻不看周几,周末会显示工作日闹钟 */
 int      app_alarm_next(const bsp_rtc_datetime_t *now, uint8_t *out_hour, uint8_t *out_minute);
 
-/* 响铃状态（UI 查询;触发后 APP_ALARM_RING_S 秒无操作自动停） */
+/* 响铃状态（UI 查询;触发后 APP_ALARM_RING_S 秒无操作自动停）。
+ * 停铃（手动或超时）时广播 LL_EV_ALARM_STOPPED——app_audio 据此停提示音（2026-12-10 S3） */
 bool app_alarm_is_ringing(void);
 esp_err_t app_alarm_stop(void);       /* 停铃（UI 按钮/语音入口） */
 

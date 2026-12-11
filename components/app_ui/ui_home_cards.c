@@ -20,7 +20,7 @@ static const char *TAG = "home_cards";
 
 /* ---- 槽几何：640 三等分 ---- */
 #define SLOT_W      206
-#define SLOT_X(i)   (8 + (i) * (SLOT_W + 6))   /* 8/220/434 起,右余 8 边距 */
+#define SLOT_X(i)   (8 + (i) * (SLOT_W + 6))   /* 8/220/432 起,右余 2 边距 */
 
 /* ================================================================== */
 /* 卡片一：时钟卡 2（日期星期/64px 时间/下一条闹钟 + 状态行:电池/WiFi/蓝牙） */
@@ -29,7 +29,7 @@ static const char *TAG = "home_cards";
 /* 时钟卡 2 布局（2026-11-21 用户设计,二轮调整）:日期星期(顶)/时间(垂直居中)/
  * 状态行(底)三块上下均匀分布。状态行=flex 行,顺序:电池 → WiFi(未连接右下
  * 红叹号) → 蓝牙(未连接隐藏) → 闹钟(行尾,无闹钟隐藏)。
- * 连接状态钩子: home_cards_set_net(wifi_ok, bt_ok)——U8 WiFi/S3 蓝牙接入时调用 */
+ * 连接状态钩子: home_cards_set_net(wifi_ok, bt_ok)——U8 WiFi 已接入,app_ui 按网络状态调用;蓝牙未接入,bt_ok 暂恒 false */
 static lv_obj_t *c_time, *c_date;
 static lv_obj_t *c_row, *c_batt, *c_wifi, *c_wifi_excl, *c_bt, *c_alarm;
 static ll_battery_state_t s_batt_snap;        /* 电池快照（on_battery 事件推送） */

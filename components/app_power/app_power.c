@@ -5,14 +5,14 @@
  *   正常放电缓变 ≤2mV/5s——按相邻采样差值的阶跃沿判定插拔。
  *   去抖采用"候选+一拍验证"：超阈值拍记为候选,下一拍出现 ≥15mV 反向回落
  *   则判负载瞬变假沿丢弃,否则确认（跳变只持续一拍,"连续两拍超阈"不成立）。
- * 低电保护：≤3.30V 屏幕提示 3s 强制关机（USB 在线豁免）;开机 1s 首检。
+ * 低电保护：≤3.30V 串口告警、3s 后强制关机（USB 在线豁免;屏幕上的低电提示界面未做）;开机 1s 首检。
  * KEY1 长按 2s 软件关机（USB 供电时无效——USB 强制上电,硬件行为）。
  * KEY1 短按（<800ms）立即进入夜间模式（2026-12-08 用户定,替代原规划"短按=息屏"）：不看夜间开关与时段;
  *   手动进入的只有触摸能退（短按不退、时段/开关都不踢）;触摸退出后本次夜间时段内不再自动进入,出时段恢复;
  *   800ms~2s 之间松手不动作;开机 3s 后才监听按键（规避开机那一下被当短按）。
  * 小夜灯（U6,2026-12-03 用户定:取消夜灯页,改为按键触发）：BOOT 键长按 2s 开/关,任意页面生效;
- * 灯亮=背光 PWM 极限（duty 0,非 100% 档）+ UI 整屏白层（吃掉触摸）;灯亮期间夜间模式冻结,关灯按原状态恢复;
- * 低电强制关机前先关灯（告警可见）;重启不恢复。 */
+ * 灯亮=背光 PWM 极限（duty 0,非 100% 档）+ UI 整屏白层（吃掉触摸）;灯亮期间夜间模式冻结（计时不进不出、
+ * 触摸也不退）,关灯按原状态恢复;低电强制关机前先关灯;重启不恢复。 */
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -40,7 +40,7 @@ static bsp_task_psram_mem_t s_key_mem;
 #define KEY_DEBOUNCE_N          2       /* KEY1 连续 N 次采样一致才认按下/松开（40ms 消抖） */
 #define KEY_SHORT_PRESS_MS      800     /* KEY1 短按上限:确认按下到确认松开 < 800ms = 进入夜间模式 */
 #define KEY_BOOT_GUARD_MS       3000    /* 开机后延迟监听按键（用户定:规避开机那一下;本任务在上电约 2s 处启动） */
-#define VBAT_FORCE_OFF_MV       3300    /* ≤此值强制关机（屏幕提示 3s） */
+#define VBAT_FORCE_OFF_MV       3300    /* ≤此值告警后延时 3s 强制关机 */
 
 /* 电压沿检测参数（阈值经噪声 ±12mV/缓变 2mV/满电弱沿 30mV 三方权衡） */
 #define USB_PLUGIN_TH_MV        50      /* 上沿阈值:插 USB 瞬间抬升 */
@@ -173,6 +173,9 @@ bool app_power_is_night(void) { return s_night; }
 void app_power_notify_activity(void)
 {
     s_last_activity_ms = now_ms();
+    if (s_nightlight) return;      /* 灯亮期间夜间模式冻结:触摸只刷新活动时间,不退夜间
+                                     * （与 night_tick 的冻结一致;白层吃掉触摸,但导航层仍会报到这里。
+                                     * 2026-12-11 补:此前灯亮时摸一下会退出夜间,关灯回到正常亮度而不是夜间档） */
     if (!s_night) return;
     if (s_night_manual) {
         /* 手动进入的,触摸退了就是退了:本次夜间时段内不再自动进入（用户 2026-12-08 定）。
@@ -224,8 +227,8 @@ void app_power_set_night_window(uint8_t start_h, uint8_t end_h)
 }
 
 /* ---- 小夜灯（U6,2026-12-03 用户定）----
- * BOOT 键长按 2s 切换（key_task）,任意页面生效;开=背光 100%（apply_brightness 统一出口）,
- * UI 订阅 NIGHTLIGHT_STATE 挂/收整屏白层并吃掉触摸;夜间状态 s_night 原样保留,关灯恢复原档;
+ * BOOT 键长按 2s 切换（key_task）,任意页面生效;开=背光 PWM 极限 duty 0（apply_brightness 统一出口）,
+ * UI 订阅 NIGHTLIGHT_STATE 挂/收整屏白层并吃掉触摸;夜间状态 s_night 原样保留（冻结）,关灯恢复原档;
  * 按键也算"活动"——关灯后重新计 30s,避免刚关灯就进夜间。 */
 static void nightlight_set(bool on)
 {
@@ -342,9 +345,9 @@ void app_power_tick(void)
         /* 每周期发事件（屏显 + S2 UI 订阅同源） */
         app_event_post(LL_EV_BATTERY_STATE, &st, sizeof(st), 0);
 
-        /* 低电强制关机：≤3.30V 屏幕提示 3s 后断电。USB 在线豁免——充电可救回 */
+        /* 低电强制关机：≤3.30V 告警 3s 后断电（屏幕提示界面未做）。USB 在线豁免——充电可救回 */
         if (mv <= VBAT_FORCE_OFF_MV && !usb_online) {
-            nightlight_set(false);            /* 先关夜灯,告警才可见（白层会盖住提示） */
+            nightlight_set(false);            /* 先关夜灯（关的是极限亮度那一路） */
             ESP_LOGW(TAG, "LOW BATTERY %umV! shutdown in 3s", (unsigned)mv);
             vTaskDelay(pdMS_TO_TICKS(3000));
             bsp_power_shutdown();

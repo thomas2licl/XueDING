@@ -1,6 +1,7 @@
 /* app_alarm — 闹钟引擎（S2.3）
  * 触发判定：1s 周期读 app_clock 缓存,时/分匹配且与上次触发分钟不同（去重）
- * → LL_EV_ALARM_FIRED（载荷 id）→ 响铃状态（30s 无操作自动停）。
+ * → LL_EV_ALARM_FIRED（载荷 id）→ 响铃状态（30s 无操作自动停）;停铃（手动/超时）再发
+ * LL_EV_ALARM_STOPPED——app_audio 据此停提示音（S3,2026-12-10）。
  * 列表变更（增删改/单次触发自删）→ LL_EV_ALARM_CHANGED（无载荷）,UI 据此重读——
  * 时钟卡的下一条闹钟只在分钟跳变时重算,没有这个通知增删后最长滞后 59s（2026-12-02）。
  * 存储：NVS namespace "ll" 键 "alarms",整个数组一个 blob,
@@ -25,9 +26,9 @@ static const char *TAG = "app_alarm";
 
 /* 编译期测试闹钟：置 N 时 init 后自动添加一个 N 分钟后触发的单次闹钟
  * （S2.3 链路验证用,已于 S2.4 验收后归零;UI 编辑闹钟待 S2.5+/需求细化）
- * 2026-12-02 实测:当前 main.c 启动顺序下 app_alarm_init 早于 slow_tick_task 创建,
- * init 内等不到 app_clock 首次缓存(now 恒为 NULL),该机制暂不可用;
- * 需要时应改由 slow_tick 首次 tick 后再添加,勿在 init 里延长等待。 */
+ * 2026-12-02 实测:app_alarm_init 早于 slow_tick_task 创建,init 内等不到 app_clock 首次缓存
+ * (now 恒为 NULL),当时该机制不可用;2026-12-07 起 app_clock_init 末尾先读一次 RTC 填缓存
+ * 且先于 app_alarm_init 调用,init 内即可取到时间(仅 RTC 初始化失败等硬件异常时为 NULL),该机制可用。 */
 #define ALARM_TEST_MIN_AFTER    0
 
 typedef struct {
@@ -128,7 +129,8 @@ esp_err_t app_alarm_init(void)
 
 #if ALARM_TEST_MIN_AFTER > 0
     {
-        /* 注意:app_clock 首次缓存要 1s 后才有,init 里等一拍 */
+        /* app_clock_init 末尾已先读 RTC 填缓存(2026-12-07)且先于本 init,now 可直接取到;
+         * 下方 1.5s 延时是旧等待逻辑的遗留(当时要等 slow_tick 首拍),已无必要 */
         vTaskDelay(pdMS_TO_TICKS(1500));
         const bsp_rtc_datetime_t *now = app_clock_get_time();
         if (now) {
@@ -255,7 +257,10 @@ esp_err_t app_alarm_stop(void)
 {
     if (s_st.ringing) {
         ESP_LOGI(TAG, "alarm %d stopped", s_st.ringing_id);
+        s_st.ringing = false;
+        /* 停铃事件（2026-12-10 S3）:与 ALARM_FIRED 成对。手动停（横幅/语音）与 30s 超时自停
+         * 都经本函数,订阅者（app_audio 停提示音）不必区分是谁停的 */
+        app_event_post(LL_EV_ALARM_STOPPED, NULL, 0, 0);
     }
-    s_st.ringing = false;
     return ESP_OK;
 }

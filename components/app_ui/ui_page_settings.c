@@ -65,7 +65,8 @@ static lv_obj_t *panel_placeholder(lv_obj_t *parent, const char *name)
 }
 
 /* 分类顺序（2026-12-03 用户定:闹钟紧跟时间,语义相近;"电源"去掉——供电档位/低电分级/息屏
- * 策略全是 app_power 自动行为,无用户可设项,亮度归"显示";将来有省电开关再加回） */
+ * 策略规划为 app_power 自动行为（息屏与低电界面提示尚未实装）,无用户可设项,亮度归"显示";
+ * 将来有省电开关再加回） */
 static const settings_cat_t k_cats[] = {
     { "显示", ui_display_panel_create,      ui_display_panel_refresh },
     { "时间", panel_placeholder,           NULL },
@@ -189,7 +190,7 @@ lv_obj_t *ui_settings_create(void)
         s_cat_btn[i] = b;
     }
 
-    /* 分隔竖线:淡蓝 1px,中间 60% 高垂直居中（内缩分隔线）,离选中块 5px、离面板 4px
+    /* 分隔竖线:淡蓝 1px,中间 75% 高垂直居中（内缩分隔线）,离选中块 5px、离面板 4px
      * （2026-12-03 用户三轮反馈:细、不贴选中块、短而有整体感） */
     lv_obj_t *div = lv_obj_create(scr);
     lv_obj_set_size(div, DIVIDER_W, DIVIDER_H);

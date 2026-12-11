@@ -3,7 +3,7 @@
 > 基准日期：2026-11-10
 > 开发板：微雪 ESP32-S3-Touch-LCD-3.49-V2
 > 代码基线：厂商官方例程 `ESP-IDF/10_LVGL_V9_Test`（已被 LocalLife 自研组件全面替换;厂商原始代码见仓库初始提交）
-> 需求文档：`需求/需求文档.md`（LocalLife V1.5）
+> 需求文档：`需求/需求文档.md`（LocalLife V1.6）
 
 ---
 
@@ -16,7 +16,7 @@
 | 软件框架 | ESP-IDF + LVGL V9 |
 | 起点 | 厂商 LVGL V9 测试例程（已被 LocalLife 自研组件全面替换,诊断页/演示均已退役） |
 | 代码库根 | `esp32-s3-touch-lcd-3.49-v2-master`（含 Arduino 例程、固件、原理图 `schematic/`） |
-| 需求状态 | **V1.5**（功能范围+导航/闹钟档/沙漏等交互均已定稿;V1.5=电源键短按进入夜间模式——手动进入、只有触摸能退、退后本次时段内不再自动进入（2026-12-08）;V1.4=夜间主题落地——夜间模式为覆盖在当前页面上的夜间页、只显示居中 160px 时间、开机 30s 后进入（2026-12-07）;V1.3=WiFi 配网;V1.2=小夜灯改 BOOT 键长按触发、取消夜灯页、一级 7 页;V1.1=显示设置面板——两档亮度独立可调、夜间时段整点可设;V1.0=闹钟管理迁入设置页、一级 9→8 页;实现细节随阶段细化,变更记录见需求文档尾部） |
+| 需求状态 | **V1.6**（功能范围+导航/闹钟档/沙漏等交互均已定稿;V1.6=两档音量 + 闹钟/倒计时提示音 + 声音页两根滑条（2026-12-10）;V1.5=电源键短按进入夜间模式——手动进入、只有触摸能退、退后本次时段内不再自动进入（2026-12-08）;V1.4=夜间主题落地——夜间模式为覆盖在当前页面上的夜间页、只显示居中 160px 时间、开机 30s 后进入（2026-12-07）;V1.3=WiFi 配网;V1.2=小夜灯改 BOOT 键长按触发、取消夜灯页、一级 7 页;V1.1=显示设置面板——两档亮度独立可调、夜间时段整点可设;V1.0=闹钟管理迁入设置页、一级 9→8 页;实现细节随阶段细化,变更记录见需求文档尾部） |
 
 ### LocalLife 七大功能模块（详见需求文档）
 
@@ -58,13 +58,14 @@
 | espressif/esp_io_expander_tca9554 | 2.0.3 |
 | espressif/esp_lcd_touch | 1.2.1 |
 | joltwallet/littlefs | ^1.23.1（2026-12-03 加,storage 分区 /store 挂载,进度 §6.9 十四） |
+| espressif/esp_codec_dev | ==1.3.6（2026-12-10 加,S3 音频:codec 设备层库,例程 08 锁定的版本;进度 §6.9 十八） |
 
-**依赖管理策略（2026-11-10 起）：** `managed_components/` 全量入库（vendor 化，约 180MB / 4780 文件），
+**依赖管理策略（2026-11-10 起）：** `managed_components/` 全量入库（vendor 化，约 183MB、约 5000 个文件——已跟踪 4903 + 2026-12-10 新增的 `espressif__esp_codec_dev` 89 个），
 clone 后**无需联网即可构建**；对 LVGL 的二次开发（改 demo、裁剪）直接改该目录，git 可追踪 diff。
 升级依赖用 `idf.py update-dependencies`，会产生大 diff，属预期。
 
 `sdkconfig.defaults` 要点：16MB Flash、Octal PSRAM 80MHz、自定义分区表（factory 8M + storage 3M LittleFS @0xC10000,2026-12-03）、
-`CONFIG_LV_OS_FREERTOS=y`、开启 Montserrat 12/16/24/48 字体、benchmark/stress/music demos；**`CONFIG_LV_USE_CUSTOM_MALLOC=y`（LVGL 对象内存走 PSRAM,2026-12-04 U8,§6.9 十五）**；LVGL 软件绘制颜色格式只留 RGB565/ARGB8888/RGB565A8/A8（关 7 个,2026-12-01,§6.9 四）。
+`CONFIG_LV_OS_FREERTOS=y`、开启 Montserrat 12/16/24/48 字体、benchmark/stress/music demos；**`CONFIG_LV_USE_CUSTOM_MALLOC=y`（LVGL 对象内存走 PSRAM,2026-12-04 U8,§6.9 十五）**；LVGL 软件绘制颜色格式只留 RGB565/ARGB8888/RGB565A8/A8（关 7 个,2026-12-01,§6.9 四）；**codec 支持只开 `CONFIG_CODEC_ES8311_SUPPORT`**（库 Kconfig 共 12 个 codec 开关、默认开 10 种（ZL38063/CJC8910 默认关）,本工程只留 ES8311,2026-12-10）。
 
 > 注：引入离线语音识别（ESP-SR）、中文 TTS 后，分区表与 PSRAM 分配需重新评估。
 
@@ -95,7 +96,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 - 原生分辨率：172(H) × 640(V)（竖屏长条）
 - 引脚：CS=GPIO9，PCLK=GPIO10，DATA0~3=GPIO11~14，TE=GPIO21
 - 复位/背光使能：经 TCA9554 IO 扩展器（LCD_RST=PP5，BL_EN=PP1）
-- 背光调光：LEDC PWM，GPIO42（50 kHz，8 bit）→ 对应需求「屏幕亮度调节 / 夜间低亮度 / 渐暗」。**2026-12-03 真机标定（U12a.1）**：PWM 经 RC 进 AP3032 FB 脚（基准 0.6V）,**duty 0 = 最亮、255 = 灭**（反直觉）;可用区间 **30（最亮）~155（最暗可读）**,用户目视定稿;统一接口 `bsp_lcd_set_brightness(pct)` 映射（PROJECT_MEMORY #60）。U6 夜灯/渐暗接入时沿用此口径
+- 背光调光：LEDC PWM，GPIO42（50 kHz，8 bit）→ 对应需求「屏幕亮度调节 / 夜间低亮度 / 渐暗」。**2026-12-03 真机标定（U12a.1）**：PWM 经 RC 进 AP3032 FB 脚（基准 0.6V）,**duty 0 = 最亮、255 = 灭**（反直觉）;可用区间 **30（最亮）~155（最暗可读）**,用户目视定稿;统一接口 `bsp_lcd_set_brightness(pct)` 映射（PROJECT_MEMORY #60）。U6 小夜灯已落地（走 PWM 极限 duty 0,刻意在 30~155 标定区间之外）;睡眠渐暗未做,接入时沿用 30~155 口径
 
 ### 触摸
 - 独立 I2C 总线（I2C_NUM_1）：SDA=GPIO17，SCL=GPIO18，300 kHz
@@ -109,12 +110,12 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 ### 板载其他器件（LocalLife 相关）
 - RTC：PCF85063（I2C_NUM_0，走时/闹钟中断）
 - IMU：QMI8658（I2C_NUM_0）
-- 音频：功放/扬声器（详见例程 08_Audio_Test 与原理图 `schematic/`）
+- 音频（2026-12-10 S3 接入并上板出声）：S3 I2S0 → **ES8311**（DAC，I2C_NUM_0 @0x30）→ **NS4150B** 功放 → 喇叭；I2S 引脚 `PIN_I2S_*`：mclk=GPIO7、bclk=GPIO15、ws=GPIO46、dout=GPIO45（原理图 V2 与例程 08 `board_cfg.txt` 交叉核实）；**功放使能 = TCA9554 PP7（NS_MODE），不是 GPIO**，由 `bsp_codec` 经 `bsp_exio_set_ns_mode()` 开关（开机由 `bsp_exio_init` 拉低、`bsp_codec_init` 进来再关一次;出声前开、收尾后关）
 - 麦克风：**ES7210（ADC）← MIC1 + MIC2 双模拟麦**（2026-11-10 查原理图 `schematic/` + 例程 08 确认，详见 §6.1①；I2S 录音 din=GPIO6）——原"待确认/待办"已于当日销账
 
 ### 可配置开关（`user_config.h`）
 - `Rotated`：**厂商遗留死开关，已无代码引用**（2026-12-08 grep 核实）。横屏旋转自 S1.2/S1.5 起由 app_motion 判定方向 → `bsp_lcd_set_rotation()` 运行时切 90°/270°，与此宏无关
-- `Backlight_Testing`：背光亮度循环测试（当前关闭）
+- `Backlight_Testing`：厂商遗留死开关，测试任务 2026-11-21 已删（全工程零引用）
 
 ---
 
@@ -128,29 +129,33 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 ├── dependencies.lock           # 组件管理器锁定版本
 ├── .gitignore / .gitattributes # 忽略 build/sdkconfig/.claude 等；行尾统一 LF
 ├── DEVELOPMENT_PROGRESS.md / PROJECT_MEMORY.md / UI设计开发跟踪.md   # 本文件 / 全局坑表 / UI 单一事实源
-├── 需求/需求文档.md              # LocalLife V1.5 产品功能需求
-├── 设计/软件架构设计.md          # 软件架构 V1.2
-├── XueDING_UI_640x172_PNGs/    # 设计稿 PNG + XueDING_UI交互设计文档.md（V1.12）
+├── 需求/需求文档.md              # LocalLife V1.6 产品功能需求
+├── 设计/软件架构设计.md          # 软件架构 V1.3
+├── XueDING_UI_640x172_PNGs/    # 设计稿 PNG + XueDING_UI交互设计文档.md（V1.13）
 ├── tools/                      # fonts/（字库生成脚本+README）/ nvs_scan.py / experiments/（存档实验代码）/ AXS15231B 手册 PDF
+├── 素材/                       # 开机图源图（boot_logo_2048x768.png / boot_logo_trimmed.png）
 ├── main/
 │   ├── main.c                  # 只做启动装配：按序初始化各组件、建 slow_tick 任务（LVGL 移植层在 bsp_lcd,main.c 零 lv_ 调用）
 │   ├── CMakeLists.txt
-│   └── idf_component.yml       # 声明 lvgl/axs15231b/tca9554/littlefs 依赖
-├── components/                 # 自研组件 21 个 + 厂商遗留 2 个（2026-12-08 按实况重画）
+│   └── idf_component.yml       # 声明 lvgl/axs15231b/tca9554/littlefs/esp_codec_dev 依赖
+├── components/                 # 自研组件 22 个 + 厂商遗留 2 个（2026-12-08 按实况重画;2026-12-10 加 bsp_codec）
 │   ├── bsp_common/             # user_config.h（引脚定义,S1.1 自 main/ 移入）、bsp_task（PSRAM 栈 helper）、ll_lvgl_assert.h
 │   ├── bsp_lcd/                # 屏驱动 + LVGL 移植层（flush/软件旋转/触摸/背光 set_brightness）+ lv_mem_psram.c（LVGL 分配器走 PSRAM）
-│   ├── bsp_exio/               # TCA9554 IO 扩展器（LCD_RST/BL_EN/SYS_EN/TOUCH_INT）
+│   ├── bsp_exio/               # TCA9554 IO 扩展器（LCD_RST/BL_EN/SYS_EN/TOUCH_INT/NS_MODE 功放使能）
+│   ├── bsp_codec/              # 板载 codec 板级驱动（I2S0 发送通道 + ES8311,库 esp_codec_dev 1.3.6;2026-12-10 S3）
 │   ├── bsp_rtc/ bsp_imu/ bsp_power/   # PCF85063 / QMI8658 / 电量 ADC·KEY1·BOOT 键·SYS_EN
 │   ├── i2c_bsp/ lcd_bl_pwm_bsp/       # 厂商遗留组件名未改（架构 §3 规划的 bsp_i2c/bsp_bl 改名未执行）
 │   ├── app_event/ app_storage/ app_net/ app_power/ app_motion/   # 平台服务 + 电源 + 姿态（均已实体化）
 │   ├── app_clock/ app_alarm/ app_timer/   # 时钟 / 闹钟 / 沙漏引擎（S2、U5 实体化）
-│   ├── app_reminder/ app_audio/ app_voice/ app_weather/ app_album/ app_scene/   # 空壳（各 13 行）,随阶段实体化
-│   └── app_ui/                 # LVGL 页面,组件内平铺文件（非子目录）：app_ui.c（主页 v1/夜间层/白层/横幅）、
+│   ├── app_audio/              # 音频中枢（2026-12-10 S3 实体化:播放任务 + 请求队列、程序合成"嘀嘀"提示音、两档音量）
+│   ├── app_reminder/ app_voice/ app_weather/ app_album/ app_scene/   # 空壳（各 13 行）,随阶段实体化
+│   └── app_ui/                 # LVGL 页面,组件内平铺文件（非子目录）：app_ui.c（主页 v2 装配/夜间层/白层/横幅）、
 │       │                       #   app_ui_nav（横滑导航）、ui_home_cards、ui_page_hourglass、ui_page_alarms、
-│       │                       #   ui_page_settings、ui_panel_display、ui_panel_network、ui_style.h、boot_logo.c、fonts/
+│       │                       #   ui_page_settings、ui_page_sound（声音页,2026-12-10）、ui_panel_display、ui_panel_network、ui_style.h、boot_logo.c、fonts/
+├── bootloader_components/my_boot_hooks/   # bootloader 钩子（IO42 拉高实验版）,花屏实验留存,见 §9.3
 └── managed_components/         # 构建依赖 vendor 化全量入库（git 管理）
     ├── lvgl__lvgl/             # LVGL 9.5.0，含 demos/；二次开发改这里，diff 可追溯
-    ├── espressif__*/           # axs15231b / esp_lcd_touch / tca9554 等 5 个组件
+    ├── espressif__*/           # axs15231b / esp_lcd_touch / tca9554 等 5 个组件 + esp_codec_dev（2026-12-10 加,共 6 个）
     └── joltwallet__littlefs/   # LittleFS（2026-12-03 加,storage 分区 /store 用）
 ```
 
@@ -174,18 +179,18 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 |---|------|------|----------|------|
 | 1 | 例程解压、结构梳理 | ✅ 完成 | 2026-11-10 | 厂商原始代码，未做修改 |
 | 2 | 本进度文档建立 | ✅ 完成 | 2026-11-10 | |
-| 3 | LocalLife 需求文档 | ✅ 完成 | 2026-11-10 | `需求/需求文档.md`；V0.1 迭代至今 **V1.5**（2026-12-08 电源键短按进入夜间模式;2026-12-07 夜间主题落地;2026-12-04 WiFi 配网;横屏+IMU/小夜灯/今昨对比+穿衣/电源电池/功耗+沙漏/开机体验/夜间模式/**横滑导航+闹钟 4 档**/**沙漏翻转+沙量定稿**/**闹钟管理迁入设置页、一级 9→8 页**/**显示设置面板——两档亮度独立可调+夜间时段整点可设**/**小夜灯改 BOOT 键长按触发、取消夜灯页、一级 7 页（2026-12-03）**） |
+| 3 | LocalLife 需求文档 | ✅ 完成 | 2026-11-10 | `需求/需求文档.md`；V0.1 迭代至今 **V1.6**（2026-12-10 声音第一版;2026-12-08 电源键短按进入夜间模式;2026-12-07 夜间主题落地;2026-12-04 WiFi 配网;横屏+IMU/小夜灯/今昨对比+穿衣/电源电池/功耗+沙漏/开机体验/夜间模式/**横滑导航+闹钟 4 档**/**沙漏翻转+沙量定稿**/**闹钟管理迁入设置页、一级 9→8 页**/**显示设置面板——两档亮度独立可调+夜间时段整点可设**/**小夜灯改 BOOT 键长按触发、取消夜灯页、一级 7 页（2026-12-03）**） |
 | 4 | 编译 + 烧录验证例程跑通 | ✅ 完成 | 2026-11-10 | 编译 + 烧录 + 屏显/触摸验证通过（widgets demo）；profile 页已个性化 |
-| 5 | 软件架构设计（本地优先、模块化） | ✅ 完成 | 2026-11-10 | `设计/软件架构设计.md` 现 **V1.2**（随实现迭代：功耗/沙漏/横滑导航/U5 实装/三槽卡片/U8 配网+LVGL 对象内存迁 PSRAM/U12 夜间主题覆盖层+断言改 abort/U12b 电源键短按进夜间 同步），调整按变更记录 |
+| 5 | 软件架构设计（本地优先、模块化） | ✅ 完成 | 2026-11-10 | `设计/软件架构设计.md` 现 **V1.3**（随实现迭代：功耗/沙漏/横滑导航/U5 实装/三槽卡片/U8 配网+LVGL 对象内存迁 PSRAM/U12 夜间主题覆盖层+断言改 abort/U12b 电源键短按进夜间/S3 音频第一版 同步），调整按变更记录 |
 | 6 | 关键技术预研 | 🔶 进行中 | | 2026-11-10 完成音频硬件/音频链路/ESP-SR/TTS 四项（结论见 §6.1），全部可行；2026-11-21 完成 **SNTP+WiFi STA**（临时硬编码热点,全链路通）;2026-12-04 **正式配网 U8 落地**,临时硬编码热点退役;2026-11-27 PSRAM 任务栈实验 ①②③ 通过（§6.8）;2026-11-28 内部 SRAM 摸底 + 省内存方案（§6.9）;2026-12-03 RASET 窗口实验六轮悬而未决、需逻辑分析仪才能推进（§6.9 十二）;剩余：和风天气 API、BLE 传图 |
 | 7 | 智能时钟 + 闹钟（核心，离线可用） | ✅ 完成 | 2026-11-18 | S2 五项收官（S2.1~2.5）：PCF85063 驱动/app_clock/app_alarm(NVS)/主页 v1/**断电走时实测 ✓**;SNTP 对时归联网阶段;夜间时钟模式归 #13 |
-| 8 | 声音中心（白噪音/助眠/专注） | ⬜ 未开始 | | 依赖音频链路预研结论 |
+| 8 | 声音中心（白噪音/助眠/专注） | 🔶 进行中 | | **2026-12-10 第一版落地（U10a）**:音频驱动（`bsp_codec`）+ 两档音量 + "嘀嘀"提示音接闹钟/倒计时 + 声音页两根音量滑条,上板出声（§6.9 十八）;白噪音/音乐/动画未开始 |
 | 9 | 天气助手（和风天气 + 通勤提醒） | ⬜ 未开始 | | 依赖 WiFi（**配网底座 U8 已落地 2026-12-04**,只差和风 API）;含地点管理与缓存策略 |
 | 10 | 提醒事项（语音/触摸创建） | ⬜ 未开始 | | |
 | 11 | 语音助手（唤醒词 + 命令词 + TTS 播报） | ⬜ 未开始 | | 依赖预研结论与**内部 RAM 腾挪**（§6.9 第①项已落地 2026-12-01:稳态余量 110KB/连续块 48KB,缺口已补平;第④项任务栈搬 PSRAM 第一步 2026-12-02 再 +8.2KB→113.9KB,§6.9 九;LVGL 主任务 2026-12-03 也搬入,最大连续块 94.5K,LittleFS 落地后稳态 128.1K,§6.9 十一/十四;语音引入时实测复核 I2S/栈占用）;与各模块联动 |
 | 12 | 图片相册（同步 + 轮播） | ⬜ 未开始 | | BLE 手机端方案待定，可先 SD 卡导入 |
 | 13 | 氛围灯与夜间模式、场景联动 | 🔶 进行中 | | **2026-12-03 夜间模式亮度/时段逻辑落地（U12a）+ 小夜灯按键触发落地（U6:BOOT 键长按 2s,整屏白+PWM 极限,夜灯页取消）**:两档亮度独立可调（实测 duty 30~155）、设置→显示面板、时段内无操作 30s 进入/触摸·关开关·时段外退出、`LL_EV_NIGHT_MODE` 已广播;**2026-12-07 夜间主题落地（U12）**:夜间模式=盖在当前页面上的整屏夜间页,只显示居中 160px 时间,触摸拿开原样恢复,开机 30s 后进入;**2026-12-08 电源键短按进入夜间模式（U12b）**:短按立即进入、不看开关/时段,手动进的只有触摸能退,退后本次时段内不再自动进入,短按/长按分界防误触;剩余:IMU 震动退出、早晨/专注/睡眠三场景 |
-| 14 | **UI 框架与页面（U 系列,2026-11-19 新设）** | 🔶 进行中 | | 单一事实源 `UI设计开发跟踪.md`;已完成 U1 横滑导航/U2 中文字体/U3 主页三槽卡片(架构)/U4 闹钟页（含二级页机制;2026-12-03 迁入设置页面板）/U5 沙漏页（翻转启动+重来）;**U7 设置页 ✅ 2026-12-03:闹钟迁入设置,响铃横幅 top layer 全页面可见**;**U12a 显示面板 ✅ 2026-12-03:两档亮度/夜间开关/时段滚轮,拖动归属契约 `ui_gesture_owner_mark()`**;**U6 小夜灯 ✅ 2026-12-03:改 BOOT 键长按触发,夜灯页取消,一级 7 页**;U3a 进行中（时钟/倒计时/WiFi 卡已定稿,天气/提醒待设计）;**U8 配网 ✅ 2026-12-04:app_net 五态机+设置网络面板+密码键盘页+主页 WiFi 卡（顺带 LVGL 内存迁 PSRAM）**;**U12 夜间主题 ✅ 2026-12-07:top layer 整屏夜间页覆盖层,只放居中 160px 时间,事件挂/收+1s 自愈**;**U12b 电源键短按进夜间 ✅ 2026-12-08:手动进入、只有触摸能退、退后本次时段内不再自动进**;剩 U3a（天气/提醒卡视觉）、U8 天气页、U9~U11、U13 |
+| 14 | **UI 框架与页面（U 系列,2026-11-19 新设）** | 🔶 进行中 | | 单一事实源 `UI设计开发跟踪.md`;已完成 U1 横滑导航/U2 中文字体/U3 主页三槽卡片(架构)/U4 闹钟页（含二级页机制;2026-12-03 迁入设置页面板）/U5 沙漏页（翻转启动+重来）;**U7 设置页 ✅ 2026-12-03:闹钟迁入设置,响铃横幅 top layer 全页面可见**;**U12a 显示面板 ✅ 2026-12-03:两档亮度/夜间开关/时段滚轮,拖动归属契约 `ui_gesture_owner_mark()`**;**U6 小夜灯 ✅ 2026-12-03:改 BOOT 键长按触发,夜灯页取消,一级 7 页**;U3a 进行中（时钟/倒计时/WiFi 卡已定稿,天气/提醒待设计）;**U8 配网 ✅ 2026-12-04:app_net 六态机+设置网络面板+密码键盘页+主页 WiFi 卡（顺带 LVGL 内存迁 PSRAM）**;**U12 夜间主题 ✅ 2026-12-07:top layer 整屏夜间页覆盖层,只放居中 160px 时间,事件挂/收+1s 自愈**;**U12b 电源键短按进夜间 ✅ 2026-12-08:手动进入、只有触摸能退、退后本次时段内不再自动进**;**U10a 声音页第一版 ✅ 2026-12-10:系统/闹钟两根音量滑条**;剩 U3a（天气/提醒卡视觉）、U8 天气页、U9、U10 正式版（白噪音+动画）、U11、U13 |
 
 > 状态图例：✅ 完成 · 🔶 进行中 · ⬜ 未开始 · ⏸ 搁置
 >
@@ -215,8 +220,8 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 |---|------|------|------|
 | S2.1 | bsp_rtc：PCF85063 纯 C 驱动（I2C0@0x51,例程02 参考）：设时/读时（年月日时分秒+星期,BCD,Zeller 星期）+断电走时实测（**风险⑮ 消解：断电走时支持 ✓ 2026-11-18**）;RTC_INT(PP4) 暂轮询不接中断 | ✅ | 见提交 |
 | S2.2 | app_clock：1s 读 RTC→缓存供 UI;RTC 有效性检测（OS 振荡器停止标志+合理性）;编译时刻（__DATE__/__TIME__）自动校时（临时,SNTP/S2.4 设时页接入后退役）;app_clock_sync_time 统一校时入口 | ✅ | 见提交 |
-| S2.3 | app_alarm：NVS 存储(数组 blob,断电不丢)+单次/每日+weekday 去重触发→LL_EV_ALARM_FIRED→响铃状态(30s 无操作自停);app_storage 实体化(NVS init)。音频响铃 S3 接,贪睡/编辑 UI S2.4 接 | ✅ | 见提交 |
-| S2.4 | UI 主页 v1：时间 48px 居中偏左（冒号每秒闪烁）+日期/星期/闹钟数 24px+电池图标（4 档+百分比+充电⚡+低电红,S1.6.6 钩子落地）+响铃横幅（STOP 可点停,30s 自灭）;诊断页全部退役（ROT 按钮/§6.7 振荡 bug 随之消灭） | ✅ | 见提交 |
+| S2.3 | app_alarm：NVS 存储(数组 blob,断电不丢)+单次/每日+weekday 去重触发→LL_EV_ALARM_FIRED→响铃状态(30s 无操作自停);app_storage 实体化(NVS init)。音频响铃 **2026-12-10 S3 接入**（app_audio 循环提示音,停铃发 `LL_EV_ALARM_STOPPED`）;编辑 UI 已由 U4 落地（新建二级页;编辑已有闹钟未做）;贪睡未做 | ✅ | 见提交 |
+| S2.4 | UI 主页 v1：时间 48px 居中偏左（冒号每秒闪烁）+日期/星期/闹钟数 24px+电池图标（4 档+百分比+充电⚡+低电红,S1.6.6 钩子落地）+响铃横幅（停止 可点停,30s 自灭）（已被 U3 主页 v2 三槽卡片取代）;诊断页全部退役（ROT 按钮/§6.7 振荡 bug 随之消灭） | ✅ | 见提交 |
 | S2.5 | 阶段验收：断网（纯电池）完整可用——推定通过（时钟走 RTC 不依赖 USB+S1.6 拔线自锁已验+触摸/IMU 均本地） | ✅ | 见提交 |
 
 ---
@@ -237,11 +242,12 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 
 **② 音频软件链路（例程 08_Audio_Test）— 官方已铺好，移植成本低 ✅**
 
-- 架构：`espressif/esp_codec_dev ~1.3.4`（统一 codec 抽象）+ 微雪 `codec_board` 组件（解析 `board_cfg.txt`，板型 `S3_LCD_3_49`）+ `audio_bsp`
+- 架构：`espressif/esp_codec_dev ==1.3.6`（统一 codec 抽象）+ 微雪 `codec_board` 组件（解析 `board_cfg.txt`，板型 `S3_LCD_3_49`）+ `audio_bsp`
 - 播放：`esp_codec_dev_write()`，24kHz/2ch/16bit 裸 PCM（例程用 `EMBED_FILES` 把 canon.pcm 嵌进固件）
 - 录音：`esp_codec_dev_read()`，24kHz/2ch；音量 `esp_codec_dev_set_out_vol()`、录音增益 `set_in_gain()` 均有 API
 - 移植到本工程：拷 `codec_board` + `audio_bsp` 两个组件，`idf_component.yml` 加 `espressif/esp_codec_dev` 依赖即可
 - 白噪音资源：少量可 EMBED 嵌入；批量音频建议放 SD 卡（板载 TF 卡槽，见例程 04）
+- **2026-12-10 实况更正**：上面"移植到本工程：拷 `codec_board` + `audio_bsp` 两个组件即可"**不成立**——厂商 `codec_board` 的 `codec_init.c` 无条件 include 旧 `driver/i2c.h`，IDF 5.5.4 已删该头文件，原样编译不过（且近 3000 行多板型解析）。实际做法：库 `espressif/esp_codec_dev ==1.3.6` 直接用，板级初始化自写 `bsp_codec`（约 120 行）；另，功放使能在 TCA9554 PP7 而不是 GPIO，库的 `pa_pin` 管不到（PROJECT_MEMORY #83/#84）。例程用 TDM 时隙 24kHz/2ch，本工程用 STD 时隙 16kHz/单声道，上板出声正常
 
 **③ ESP-SR 离线语音识别 — 可行 ✅（需 PSRAM，本板 8MB Octal 满足；另需内部 RAM 约 65~78KB，2026-11-27 查证时内部余量不够，见下；2026-12-01 补：缺口已由 §6.9 第①项补平，见本节末尾补注与 §6.9 四）**
 
@@ -261,7 +267,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 
 **⑤ 综合评估（Flash 预算与风险）**
 
-- 当前 app 0.8MB + MultiNet5 Q8 2.3MB + WakeNet ~0.2MB + TTS 2~7MB + 白噪音资源 ≈ **6~10MB** → factory 分区需从 8MB 扩到 **10~12MB**（16MB Flash 总量充足，改 `partitions.csv` 即可，架构阶段处理）
+- 当前 app 0.8MB + MultiNet5 Q8 2.3MB + WakeNet ~0.2MB + TTS 2~7MB + 白噪音资源 ≈ **6~10MB** → factory 分区需从 8MB 扩到 **10~12MB**（16MB Flash 总量充足，改 `partitions.csv` 即可，架构阶段处理；2026-12-10 更正：app 已约 2.95MB，原预算须重算）
 - 风险点：ESP-SR AFE 与 esp_codec_dev 的采样率/格式对接（集成时验证）；TTS 音色效果需真机试听；自定义唤醒词收费（先用免费词规避）
 - **总体结论：语音全链路（双麦拾音→唤醒→命令词→TTS 播报）硬件软件均可行，无阻碍项，可进入软件架构设计（#5）**
 
@@ -275,12 +281,12 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 
 **技术选型（预研项）**
 - [x] 麦克风硬件确认：ES7210 + 双模拟 MIC（2026-11-10，见 §6.1①）
-- [x] 音频链路：ES8311+NS4150B 播放；esp_codec_dev 方案移植成本低；白噪音少量 EMBED / 批量走 SD 卡（见 §6.1②）
+- [x] 音频链路：ES8311+NS4150B 播放；esp_codec_dev 方案移植成本低；白噪音少量 EMBED / 批量走 SD 卡（见 §6.1②）——**播放链路 2026-12-10 已实装上板（§6.9 十八）**;白噪音资源未做
 - [x] 离线语音识别：ESP-SR（WakeNet+MultiNet5 Q8），需 ≥1.4.2、需 PSRAM ✅（见 §6.1③）
 - [x] 离线中文 TTS：乐鑫 esp-tts，中文流式合成、语速 0~9 档 ✅（见 §6.1④）
 - [ ] 和风天气 API：账号申请、区县级天气接口验证、离线缓存策略
 - [ ] BLE 图片同步方案：手机端 App 依赖较重，评估第一阶段降级为 SD 卡导入的可行性
-- [x] 时间基准策略：**PCF85063 断电走时实测 ✓（S2.1,风险⑮消解）**;**SNTP 网络对时 ✓（2026-11-21,临时硬编码热点全链路通,编译时刻校时退役）;正式配网 ✓ 2026-12-04 U8 落地（NVS 单凭证/五态机/退避/密码错 3 次停/无网络 10 分钟重探）**
+- [x] 时间基准策略：**PCF85063 断电走时实测 ✓（S2.1,风险⑮消解）**;**SNTP 网络对时 ✓（2026-11-21,临时硬编码热点全链路通,编译时刻校时退居 RTC 无效/无网络时的兜底）;正式配网 ✓ 2026-12-04 U8 落地（NVS 单凭证/六态机/退避/密码错 3 次停/无网络 10 分钟重探）**
 
 **设计决策**
 - [x] 决定屏幕方向：横屏软件旋转（S1.7 定稿,见 §6.3）
@@ -292,7 +298,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 - [x] S2 UI 电池图标（S2.4 已做：主页 4 档图标+⚡充电标注+低电红;数据源沿检测方案）
 - [ ] 局部刷新复活实验（RASET+0x2C 窗口写 / MADCTL 硬件旋转）——技术档案见 §6.3（注：2026-11-20 单缓冲+全量前缀刷后动画已流畅,本项优先级降低）。**2026-12-03 RASET 六轮裸屏实验 v1~v6 悬而未决**:手册 P21 标 QSPI 支持、官方欢迎验证,但 QSPI 形态下读回判据不存在、视觉判据被实验引发的显示异常污染——串口+肉眼手段已到边界,重启前置=逻辑分析仪抓总线/厂商参考时序/DSPI 形态（§6.9 十二,PROJECT_MEMORY #55/#56）;MADCTL 硬件旋转仍未实验
 - [x] S2 真实 UI（按钮/列表）交互跟手验收（S2.4 闹钟 STOP 按钮/U4 闹钟列表开关滚轮/U5 沙漏全交互真机验收 ✓,无迟滞）
-- [ ] bootloader 期花屏的软件根治（定制 bootloader 覆盖 `bootloader_after_init` 钩子,寄存器级拉低 IO42）——若已飞线（§6.5 方案 A）则优先级低
+- [ ] bootloader 期花屏的根治:方案 B 首版（定制 bootloader 覆盖 `bootloader_after_init` 钩子）已实施、实测无效——实验 1（IO42 拉低）/实验 2（IO42 拉高）实测背光都不灭,且 `after_init` 钩子已出 RC 窗口;钩子留存为 IO42 拉高实验版（`bootloader_components/my_boot_hooks`）;待办 = A'''/A''/B'' 三选一,决策中（见 §9.3）;转硬件方案（A'''/A''）时移除 `bootloader_components/my_boot_hooks`
 - [x] 诊断页 ROT 按钮移除（S2.4 随诊断页退役一并完成,§6.7 振荡 bug 随之消灭）
 - [ ] 空闲时页点区域每秒约 3 帧重绘（`flush perf` 的脏区固定为 `dirty(270,160 369,163)`）,原因未查——按"页点 3s 无操作淡出"的设计,此时不应持续重绘（2026-11-28 实测,见 §6.9）
 
@@ -303,11 +309,11 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 - [ ] JS 引擎 spike（栈实验通过才做——①②③ 已通过,可以开工）：首选试官方组件 `makgordon/esp-mquickjs`（组件注册表现成,ESP32-S3 支持）;对照 QuickJS-NG（async/await 对 AI 生成友好,esp-mquickjs 功能子集待确认）;量基准/TLS 缓冲落点/GC 停顿
 - [ ] （不依赖板子）JS 卡片 API 契约文档：卡片 schema + native API 表 + net.fetch 护栏（max_bytes/timeout/限流）+ 凭证 NVS 按名引用 + 沙箱规则（零 flash 接触,NVS/文件经 `storage_task`,第一阶段已建,见 §6.9 五）+ 渲染分级。**2026-12-03 补:渲染分级须与脏区机制配套——JS 样式变更=大量小脏区高频更新（数字跳变/图标状态/进度条）,恰是局部刷新最大受益帧型;API 层鼓励卡片局部更新（脏区友好）,禁止 rAF 式全屏逐帧动画。若 JS 动画需求落地,①（直传+局部刷新）从可选项升级为前置项（小更新 40→8ms,JS 动画丝滑度天花板与 CPU 预算同时抬高;另顺带降低 §6.9 待查的页点区每秒 3 帧稳态重绘功耗）**
 - [ ] **XIP from PSRAM 验证**（前置的栈实验 ①②③ 已通过）：开 `CONFIG_SPIRAM_XIP_FROM_PSRAM` 后,PSRAM 栈任务能否安全调用 flash 驱动（文档称写 flash 期间不关缓存）;量 PSRAM 多占多少、开机变慢多少。依据与风险见 §6.8
-- [ ] **为语音腾内部 RAM**:五项做法与估算见 §6.9"三、下一步";**第①项关颜色格式已落地 ✅ 2026-12-01——稳态余量 110,443 字节/最大连续块 48KB,语音缺口（65~78KB）已补平,验收记录 §6.9 四**;**第④项任务栈搬 PSRAM 已落地 ✅——第一步 2026-12-02 slow_tick/motion/pwr_key 共 8KB（§6.9 九）;第二步 2026-12-03 LVGL 主任务 8KB 钉核搬入,堆布局实测最大连续块 48K→94.5K,before-init 129,811（§6.9 十一）;LittleFS 落地后 128,107（§6.9 十四）;LVGL 对象池迁 PSRAM 后 189,111（2026-12-04,§6.9 十五）;U12 夜间层加入后 188,943（2026-12-07,−168B）;swdraw 8KB 暂缓（vendor 补丁风险,激活条件=语音实测差这 8K,PROJECT_MEMORY #53）;主题收官**;②③视语音引入时实测占用再决定是否继续;每项改完上板对比余量、刷新和显示
+- [ ] **为语音腾内部 RAM**:五项做法与估算见 §6.9"三、下一步";**第①项关颜色格式已落地 ✅ 2026-12-01——稳态余量 110,443 字节/最大连续块 48KB,语音缺口（65~78KB）已补平,验收记录 §6.9 四**;**第④项任务栈搬 PSRAM 已落地 ✅——第一步 2026-12-02 slow_tick/motion/pwr_key 共 8KB（§6.9 九）;第二步 2026-12-03 LVGL 主任务 8KB 钉核搬入,堆布局实测最大连续块 48K→94.5K,before-init 129,811（§6.9 十一）;LittleFS 落地后 128,107（§6.9 十四）;LVGL 对象池迁 PSRAM 后 189,111（2026-12-04,§6.9 十五）;U12 夜间层加入后 188,943（2026-12-07,−168B）;声音第一版加入后 187,639（2026-12-10,−1.3KB）;收工自查修正后 187,751（2026-12-11,干净构建）;swdraw 8KB 暂缓（vendor 补丁风险,激活条件=语音实测差这 8K,PROJECT_MEMORY #53）;主题收官**;②③视语音引入时实测占用再决定是否继续;每项改完上板对比余量、刷新和显示
 - [x] **统一 Flash 任务后续（改道部分）**：`storage_task` 第一阶段已建并上板验收（§6.9 五）;`app_alarm` 等 app 层 NVS 读写已于 2026-12-02 全部改道该任务并上板验证（§6.9 六）
-- [x] **统一 Flash 任务后续——LittleFS 已落地 ✅ 2026-12-03**（storage 分区 3M @0xC10000,`/store` 挂载,write/read/delete/size 全经 storage_task,单次 ≤512KB,上板 ALL PASS,内存代价 ~1.7KB,§6.9 十四）;~~可选零风险合并层"同值跳过 + 同键合并"~~ **合并层暂缓（2026-12-02 复议,见 §6.9 六末）：三动机已灭,触发条件=真实高频写入出现时再补（内部逻辑,调用方零配合）**
+- [x] **统一 Flash 任务后续——LittleFS 已落地 ✅ 2026-12-03**（storage 分区 3M @0xC10000,`/store` 挂载,write/read/delete/size 全经 storage_task,单次 ≤512KB,上板 ALL PASS,内存代价 ~1.7KB,§6.9 十四）;~~可选零风险合并层"同值跳过 + 同键合并"~~ **合并层暂缓（2026-12-02 复议,见 §6.9 六末）：三动机已灭（2026-12-10 起已有 4 个键:alarms/display/wifi_cred/audio,仍是人工级写,暂缓结论不变）,触发条件=真实高频写入出现时再补（内部逻辑,调用方零配合）**
 
-### 6.7 旋转振荡 bug 档案（2026-11-14,记录在案暂不修）
+### 6.7 旋转振荡 bug 档案（2026-11-14,记录在案暂不修;2026-11-18 已随诊断页/ROT 按钮退役移除,bug 不复存在）
 
 **现象**：点击诊断页 ROT 按钮后,屏幕在 90/270 间反复旋转（转过去又被拉回,~2.9s 一轮,持续不停）,复位后消失。
 
@@ -315,17 +321,18 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 
 **影响评估**：**对后续开发零影响**——ROT 按钮是 S1.7 校准用的临时工具,S1.5 方向自适应上线后成为多余的第二写入者;正式 UI 无手动旋转按钮,方向唯一真源为 IMU。
 
-**处置**：暂不修（用户决策）。修复方式已明确：删 ROT 按钮与回调（S2 正式 UI 替换诊断页时一并清理）;期间避免点击 ROT 按钮即可。
+**处置**：暂不修（用户决策）。修复方式已明确：删 ROT 按钮与回调（S2 正式 UI 替换诊断页时一并清理）;期间避免点击 ROT 按钮即可（2026-11-18 已随诊断页/ROT 按钮退役移除,bug 不复存在）。
 
-### 6.5 开机 bootloader 期花屏档案（V0.7,2026-11-13;2026-11-14~15 实验推进,**三方案决策中**）
+### 6.5 开机 bootloader 期花屏档案（V0.7,2026-11-13;2026-11-14~15 实验推进,**三方案决策中**;2026-12-11 补注:B 首版已实施、实测无效,现为 A'''/A''/B'' 三选一,见 §9.3）
 
 **现象**：开机前 ~1 秒花屏,之后黑屏→界面（app 期的 prefill_black 已生效,花屏在其之前的 bootloader 阶段）。
 
 **根因**（原理图+AP3032 数据手册）：背光芯片 AP3032 的 CTRL 脚 100K 上拉+1uF,TCA9554 在 app 初始化前高阻 → CTRL 被拉高=背光自上电即亮;IO42(FB/PWM 调光)浮空 → LED 有电流;面板 RAM 上电随机 → bootloader 全程（~1s）显示随机数据。**app 代码无法干预 bootloader 阶段**（bootloader.bin 独立构建,其 `bootloader_before/after_init` 钩子需定制 bootloader 组件才能覆盖）。厂商例程同样存在（07 例程的 `pwm_off_early` 也是 app 期,治不了）。
 
-**方案（两案均未实施,待选）**：
+**方案（两案均未实施,待选;2026-12-11 补注:B 首版后来已实施、实测无效,见本列表末）**：
 - **A. 硬件**：飞线 IO42 加 100K 下拉到 GND——上电 FB 默认低=背光灭（与例程 IO42 低=灭行为一致）,app PWM 启动后正常调光,下拉不影响驱动。3 分钟,一次到位。
 - **B. 软件（S2 待研究）**：定制 bootloader 覆盖 `bootloader_after_init` 钩子,加载 app 前寄存器级拉低 IO42——不动硬件,但需复制/覆盖 bootloader 组件并验证构建集成,工作量中等。
+- **2026-12-11 补注（详见 §9.3）**:方案 B 首版（`bootloader_after_init` 钩子）已实施、实测无效——实验 1（IO42 拉低）/实验 2（IO42 拉高）实测背光都不灭;`after_init` 钩子已出 RC 窗口,B 首版因此无效;现为 A'''（EXIO1 并 10μF）/ A''（EXIO1 加 10K 下拉）/ B''（`bootloader_before_init` 钩子）三选一。
 
 ### 6.4 触摸芯片行为与读取策略档案（S1.7 定稿）
 
@@ -422,7 +429,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 - "一般来说，片外 RAM 不会用作任务堆栈存储器。xTaskCreate 及类似函数始终会为堆栈和任务 TCB 分配片上储存器。可以使用 CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM 选项将任务堆栈放入片外存储器。这时，必须使用 xTaskCreateStatic 指定从片外存储器分配的任务堆栈缓冲区"
 - S3 另注："DMA 事务描述符不能放在 PSRAM 中""DMA 访问片外 RAM 的带宽非常有限"
 
-**本工程现状**：sdkconfig 里 `CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y` 已默认开启（旧名 `SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY`,已改名）,但现有任务栈全部在内部 RAM,代码中没有 `xTaskCreateStatic`（**2026-12-02 起:slow_tick/motion/pwr_key 栈已搬 PSRAM,经 `bsp_common/bsp_task` helper 的 `xTaskCreateStatic`,见 §6.9 九**）。PSRAM 目前放 LVGL 渲染缓冲、DMA 中转缓冲（发送时 SPI 驱动仍在内部 RAM 中转 22.5KB,见 §6.9）与上述三个任务栈。
+**本工程现状**：sdkconfig 里 `CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y` 已默认开启（旧名 `SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY`,已改名）,但现有任务栈全部在内部 RAM,代码中没有 `xTaskCreateStatic`（**2026-12-02 起:slow_tick/motion/pwr_key 栈已搬 PSRAM,经 `bsp_common/bsp_task` helper 的 `xTaskCreateStatic`,见 §6.9 九**）。PSRAM 目前放 LVGL 渲染缓冲、DMA 中转缓冲（发送时 SPI 驱动仍在内部 RAM 中转 22.5KB,见 §6.9）与上述三个任务栈（后来:2026-12-03 加 LVGL 主任务 8KB、2026-12-10 加 audio 任务 6KB,都走钉核变体;2026-12-04 起 LVGL 对象堆也整体在 PSRAM,见 §6.9 十五）。
 
 **实测记录（2026-11-27,本板 COM9;测试代码已撤出固件,源码存档 `tools/experiments/psram_stack_test.c`,不参与编译）**
 
@@ -500,7 +507,7 @@ I (24566) psram_stack: [2] phase 1/1: flash writer on core 0, written mid-frame 
 - LVGL 的 103KB 按颜色格式拆:ARGB8888 20.2KB、RGB565_SWAPPED 12.3KB、RGB565 11.5KB、ARGB8888_PREMULTIPLIED 11.5KB、AL88 11.4KB、I1 10.1KB、RGB888 与 XRGB8888 9.8KB、L8 7.3KB、A8 2.4KB,其余约 4.6KB。本工程的图片、画布、字体只用 RGB565。
 - **必须保留**的颜色格式开关:RGB565（屏幕）、ARGB8888（控件透明或变换时 LVGL 用它做中间层）、RGB565A8（图片旋转缩放）、A8（阴影模糊）。字体是当蒙版画的,不依赖 A8 目标格式。
 
-可省项（估算;除"屏幕 SPI 中转块"和任务栈水位外均未改未测）:
+可省项（估算;除"屏幕 SPI 中转块"和任务栈水位外,当时均未改未测;现已落地:颜色格式 12-01、三小任务 + LVGL 主任务栈 12-02/03、LVGL 内存池 12-04（自定义分配器）,见"四/九/十一/十五"）:
 
 | 项目 | 约省 | 做法 | 依据 |
 |---|---|---|---|
@@ -508,7 +515,7 @@ I (24566) psram_stack: [2] phase 1/1: flash writer on core 0, written mid-frame 
 | LVGL 64KB 内存池搬 PSRAM | 56~62KB | 静态池缩到最小,`lv_init()` 后 `lv_mem_add_pool()` 挂 PSRAM 池;须调大 `LV_MEM_POOL_EXPAND_SIZE_KILOBYTES`（单池上限受它约束） | 实测池只用 24.7~30.3KB;性能未测 |
 | 沙漏页画布搬 PSRAM | 32KB | `s_canvas_buf` 改运行时 `heap_caps_calloc(…, MALLOC_CAP_SPIRAM)` | map 推算 |
 | 屏幕 SPI 中转块 | 22.5KB | 让传输直接从 PSRAM 发。esp_lcd 不给事务带 `SPI_TRANS_DMA_USE_PSRAM`,要在工程内绕（如链接 `--wrap` 补标志）。退路:块高 64 行改 32 或 16 行,中转块随之变小 | **已实测证实存在**;改法未做 |
-| 任务栈搬 PSRAM | 24KB | LVGL 8KB、swdraw 8KB、slow_tick 3KB、motion 3KB、pwr_key 2KB;另建内部栈的 flash 专用任务（约 4KB,未计入） | 栈机制 11-27 已验证（§6.8）;水位已测;**三小任务 8KB 已落地 2026-12-02（本节"九"）,余 16KB** |
+| 任务栈搬 PSRAM | 24KB | LVGL 8KB、swdraw 8KB、slow_tick 3KB、motion 3KB、pwr_key 2KB;另建内部栈的 flash 专用任务（约 4KB,未计入） | 栈机制 11-27 已验证（§6.8）;水位已测;**三小任务 8KB 已落地 2026-12-02（本节"九"）;LVGL 主任务 8KB 也已于 12-03 搬入（本节"十一"）;实际只余 swdraw 8KB（暂缓）** |
 | LVGL 热代码整体移出 IRAM | 再 41KB | `CONFIG_LV_ATTRIBUTE_FAST_MEM_USE_IRAM=n` | 渲染会变慢,未测 |
 | WiFi 的 IRAM 优化开关 | 10~20KB | `ESP_WIFI_IRAM_OPT`、`ESP_WIFI_RX_IRAM_OPT`、`ESP_WIFI_SLP_IRAM_OPT` 置 n | 官方说明的量级;影响吞吐和休眠功耗 |
 | WiFi 不用时注销 | 27KB（临时） | `esp_wifi_stop()` + `esp_wifi_deinit()` | 产品策略,未定 |
@@ -627,7 +634,8 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 **三、下一步（逐项做,每项改完上板对比余量、刷新和显示）**
 - [x] 关掉用不到的 7 个 LVGL 颜色格式开关 ✅ 2026-12-01 验收记录见本节"四"——稳态内部堆 +95.1KB,语音缺口补平
-- [ ] LVGL 内存池搬 PSRAM;沙漏页画布搬 PSRAM
+- [x] LVGL 内存池搬 PSRAM（2026-12-04,自定义分配器方式,见 §6.9 十五）
+- [ ] 沙漏页画布搬 PSRAM
 - [ ] 屏幕传输改直接从 PSRAM 发,去掉 22.5KB 中转块（**2026-12-03 决策:暂缓,条件触发**。理由:帧率稳态 25fps（flush avg 39~40ms,当日验收基线）属性能优化非功能缺口,当前交互够用;用户核心顾虑——直传后 DMA 与其他任务（WiFi 缓冲/将来语音/写 flash 撞窗）的冲突面扩大。**届时执行纪律**:①绕过 esp_lcd 自管事务,每块提交 DMA 前必 `esp_cache_msync` 回写（漏一处=间歇性旧像素,极难复现）;②flash 撞窗必须复测——#39 那轮实测的 DMA 源实为内部中转,PSRAM 源 DMA 在写 flash 窗口的行为**未测过**,复用 `tools/experiments/psram_stack_test.c` 撞窗跑法;③命令流序列照抄现有 esp_lcd 驱动不改逻辑（本屏协议史上咬过三次:#1/#4/0x3C 残留）;④建议连同 `LV_DEF_REFR_PERIOD` 33→20ms 一起调,否则 25ms 帧被软件 30fps 上限挡住;判据=flush perf 上板实测+花屏排查预案。辅助杠杆:SPI 40→60/80MHz 提频仅在①之后才有意义（瓶颈在 CPU 侧拷贝/旋转,纯传输 11ms 且已重叠）;~~进阶=S3 2D-DMA 硬件旋转卸载 15ms CPU 段~~**〔2026-12-03 修正:不可行——S3 无 PPA 硬件（soc_caps 无 SOC_PPA_SUPPORTED,PPA 是 P4 外设;esp_driver_ppa 组件仅 P4 编入）。S3 的 GDMA 为 AHB v1 纯搬运,2D memcpy 只加速矩形拷贝不做旋转/换色;旋转卸载在 S3 上无硬件路径,双核并行（swdraw）已是现实方案。S3 另有 JPEG 硬解码器（esp_driver_jpeg）——只优化将来相册/JS 卡片的图片解码,不帮刷屏,属独立优化线,勿与旋转混谈。教训:跨芯片外设能力不能凭印象,说"某芯片有某外设"前必查 soc_caps,PROJECT_MEMORY #54〕**。预期终点 ~45-50fps。PSRAM 栈任务调用 cache/SPI 外设 API 合法,与①叠加无新雷）
 - [x] 任务栈搬 PSRAM（✅ **收官 2026-12-03**:四任务 16KB 迁入——slow_tick 3K/motion 3K/pwr_key 2K（12-02,见"九"）+ LVGL 主任务 8K 钉核变体保 core 0（12-03,见"十一"）;稳态内部空闲 129.8KB/最大连续块 94.5K,flush perf 同级;**swdraw 8K 暂缓**,激活条件与 vendor 补丁纪律见"十一";前置的内部栈 flash 专用任务 `storage_task` 与 NVS 改道见"五/六"）
 - [ ] （可选）LVGL 热代码移出 IRAM、WiFi 的 IRAM 优化开关、WiFi 不用时注销
@@ -669,7 +677,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - 上板验证（COM9,临时自测,量完即撤）:`ALARM_TEST_MIN_AFTER` 机制已失效（见 PROJECT_MEMORY #46）,改用 init 内自测——空表时跑 `add`→`update`（同步写）,每次启动再提交一次与 `fire()` 同路径的异步写。复位后判据全中:`ST: async submitted ... before=1`（证明上一轮同步写已落盘、load 读回正确）、`app_storage: async nvs write done: ll/alarms (32 B)`（异步写真实落盘）、`alarm engine ready (1 enabled)`,无 `save alarms failed`、无 Guru/assert/重启。
 - 撤除与还原:删掉自测块、重建（bin 回到 `0x2cdd80`,与第一阶段 `0x2cd990` 相差 1,008B,即改道 + 日志字符串本身）、重烧 COM9;复位启动日志零 `ST:` 行,`storage_task ready` + `alarm engine ready (1 enabled)` 正常。板上固件与仓库代码一致。
 - 自测残留:NVS 里留有一条 **07:15 每日闹钟**,由用户在闹钟页删除——顺带完成真实 UI 的 `remove` 同步写验证。**已完成（2026-12-02）**:用户 UI 删除并复位,启动日志 `alarm engine ready (0 enabled)` 确认删除已落盘、读回为空;当日 NVS dump 亦证实 `ll/alarms` 现值为全零快照——真实 UI remove 同步写路径闭合,第二阶段全链收官。
-- 合并层讨论结论（本轮设计决策,未落代码）:数据按"丢失代价"分三类——丢了无所谓（播放进度/当前页）只放 RAM 永不落盘;丢了要重设（闹钟/设置/配网）落 NVS,手动操作才写;丢了会心疼（存档/累计计数）RAM 跑 + 事件触发落盘。**JS 侧不提供 localStorage 式自动落盘,只给显式保存接口**。按此分类"秒级写 flash"场景本就不该存在,故静默窗口/写回缓存这层不做;后续只做零风险的"同值跳过 + 同键合并"（均在 storage_task 内部,不动同步语义,不引入掉电窗口）,多 key 共享一次 commit 推后。**2026-12-02 复议后"同值跳过 + 同键合并"也暂缓（用户决策）**：①寿命动机不存在——单 key 日写几十次,24KB 分区约 250 次写才擦一轮、10 万次扇区寿命,余量以千万次计;②批量 commit 动机不存在——全工程仅 `ll/alarms` 一个 key,合并后往往只剩一条;③同步写实测 1ms 级,连点白等低于感知阈值。触发条件：某 key 日写入达千次级,或 JS 显式 save() 被高频调用;届时再补——该层属 storage_task 消费队列的内部逻辑、不改 API、调用方零配合,无返工成本。
+- 合并层讨论结论（本轮设计决策,未落代码）:数据按"丢失代价"分三类——丢了无所谓（播放进度/当前页）只放 RAM 永不落盘;丢了要重设（闹钟/设置/配网）落 NVS,手动操作才写;丢了会心疼（存档/累计计数）RAM 跑 + 事件触发落盘。**JS 侧不提供 localStorage 式自动落盘,只给显式保存接口**。按此分类"秒级写 flash"场景本就不该存在,故静默窗口/写回缓存这层不做;后续只做零风险的"同值跳过 + 同键合并"（均在 storage_task 内部,不动同步语义,不引入掉电窗口）,多 key 共享一次 commit 推后。**2026-12-02 复议后"同值跳过 + 同键合并"也暂缓（用户决策）**：①寿命动机不存在——单 key 日写几十次,24KB 分区约 250 次写才擦一轮、10 万次扇区寿命,余量以千万次计;②批量 commit 动机不存在——全工程仅 `ll/alarms` 一个 key（2026-12-10 起已有 4 个键:alarms/display/wifi_cred/audio,仍是人工级写,暂缓结论不变）,合并后往往只剩一条;③同步写实测 1ms 级,连点白等低于感知阈值。触发条件：某 key 日写入达千次级,或 JS 显式 save() 被高频调用;届时再补——该层属 storage_task 消费队列的内部逻辑、不改 API、调用方零配合,无返工成本。
 
 **七、NVS/Flash 数据地图实测建档（2026-12-02 午后,纯文档+工具,无固件改动）**：esptool 读出 24KB `nvs` 分区实物（0x9000,芯片进下载模式读取、读后硬复位）,逆向 NVS 条目格式（权威出处 `esp-idf/components/nvs_flash/src/nvs_types.hpp`,与多个已知键值互证）固化为复测工具 `tools/nvs_scan.py`。三方 registry 与分区地址落档 **PROJECT_MEMORY"存储 / NVS·Flash 数据地图"**。要点:①nvs 分区三方共用——我们 `ll/alarms` 32B（每次写 96B）;`esp_phy` 三键（`cal_data` 1904B 大头）;WiFi 闭源库 26 键;`misc` 命名空间无数据键;②发现 §6.9 五自测残留 `st_test`（257B 死条目约 11 条,等 GC 顺路回收,下次动代码顺手 erase）**〔2026-12-02 更正:初版脚本未解析条目状态位图,把 Erased 物理残骸误报为有效键;实测 4 条残骸状态位全为 `0b00`(Erased),该键在 §6.9 五自测结束时已 `erase_key` 逻辑删除,无需再清理,见下"八"〕**;③WiFi 驱动任务实测地址 `0x3fcd9854`（core0/prio 23/栈 3584B,内部 SRAM）;④架构 §7.2 已补指向。
 
@@ -748,7 +756,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - 范围:①`partitions.csv` 加 storage 分区（data/littlefs,**3M @ 0xC10000** 显式 offset——按架构 §7.4 2026-12-01 拍板布局落地:factory 保 8M、0x810000~0xC10000 预留 4M 供将来 factory 扩 12M 不动 storage、尾部 960K 机动）;②`main/idf_component.yml` 加 `joltwallet/littlefs ^1.23.1`（组件注册表现行版,IDF5.5 支持,managed_components 拉取）;③`app_storage.c/.h` 扩展 LittleFS 接口——**VFS 挂载点 `/store`,全部 FS 操作仍经 storage_task（内部 RAM 栈,flash 纪律不破）**:同步 `file_write`（整文件覆盖,w+b）/`file_read`（按容量读回,实际长度写回）/`file_delete`/`file_size`,语义与 NVS 接口同构（5s 超时/超时后不得假定未写/数据入队前拷内部 RAM,调用方缓冲可 PSRAM,契约①③）;单次载荷上限 `APP_STORAGE_FILE_MAX_RW=512KB`,更大由调用方分块;路径强校验 `/store/` 前缀;④CMake REQUIRES 加 `joltwallet__littlefs`。
 - 关键时序修正（构建插曲）:第一版 LittleFS 挂载在 `s_init_done` give **之后**——`app_storage_init()` 返回与 FS 就绪之间存在窗口,自测插在窗口里全部 INVALID_STATE。修正:**挂载挪到 give 之前**,init 返回时 NVS+FS 就绪状态同时确定。挂载失败不阻断 NVS（FS 接口降级 INVALID_STATE,应用按"无大文件存储"运行,JS 资源缺失仅影响扩展功能）。
 - 上板（COM9,临时自测 write→size→read 回比对→delete→size,验完即撤）:五判据 **ALL PASS**（写 8192→size 8192→读回 8192 逐字节 OK→删除→再查 NOT_FOUND）;`littlefs mounted at /store: total 3072 KB`;首次烧录自动格式化成功;闹钟引擎/WiFi/堆水位零异常。自测撤除后正式固件重建重烧 bin `0x2d6ce0`。**〔收工复核（2026-12-03 晚）:HEAD 增量重建得 bin `0x2d6910`（−976B）——075ed2a 后零代码改动、sdkconfig 与 defaults 42 项零偏差、无调试开关残留,差异来自当时烧录的中间状态与最终提交略有不同;已重烧,启动日志 before-init 128,107 / 四栈 PSRAM / littlefs 3072KB / flush 39~40ms 零异常,板上固件=仓库 HEAD〕**
-- **内存代价实测:仅 ~1.7KB**（before-init 129,811→128,107）——LittleFS 元数据+VFS 注册的内部 RAM 开销,远低于预估;JS/大文件存储已就绪,语音预算不受影响。bin 增量 +53KB（0x2ce0d0→0x2d6ce0,LittleFS 组件+接口代码）。
+- **内存代价实测:仅 ~1.7KB**（before-init 129,811→128,107）——LittleFS 元数据+VFS 注册的内部 RAM 开销,远低于预估;JS/大文件存储已就绪,语音预算不受影响。bin 增量 +35KB（0x2ce0d0→0x2d6ce0,LittleFS 组件+接口代码）。
 - 语义注记:`format_if_mount_failed=true`——分区无文件系统时自动格式化（首次上板即此路径）;未来 factory 扩 12M 时 storage 起址不变,无重格式化风险（§7.4 设计兑现）。
 
 **十五、LVGL 对象内存迁 PSRAM 验收记录（2026-12-04,U8 配网第二天,代码已入正式固件;用户点名详记,坑表见 PROJECT_MEMORY #65/#66）**
@@ -835,6 +843,26 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - **上板验收（COM9,bin `0x2e72f0`,较 HEAD +512B,构建零告警）**:开机日志正常（32.5s 自动进入夜间 → 41.2s 触摸退出,与 U12 行为一致）;用户先关夜间开关、把时段拨到 18:00-08:00（上午十点多,时段外）,65.7s `KEY1 short-press (60ms)` → `night mode on (manual)` → `night layer shown`——**开关关 + 时段外仍能手动进入**成立,60ms 级短按被 20ms 轮询 + 消抖准确采到。其余项（再短按不退/触摸退/退后不自动进/长按日志/死区）为用户真机目视验收 ✓（"我感觉可以了"）。开机头 2 秒日志因 USB 重新枚举丢失,属正常（#77）。
 - **可复用的设计要点**:①"短按"必须在**松开时**判定,"长按"按住到点即触发,中间留死区——否则"想关机但手早松了"会变成误触发短按功能;②按键轮询粒度要匹配最短事件——100ms 轮询对 60~300ms 的短按不够,提到 20ms + 连续 2 次一致消抖;③同一状态（夜间模式）有多种**进入来源**且退出规则不同时,用"来源标志"区分,不复制一套状态机;④"本次不再自动"类静音标志必须有明确解除条件（出时段/改设置）,否则特殊配置（时段=全天）下会永不解除。
 
+**十八、声音第一版（S3 音频驱动 + 两档音量 + 提示音,U10a）验收记录（2026-12-10,代码已上板验收;需求升 V1.6/交互规范升 V1.13/架构升 V1.3）**
+
+- **起因与范围（用户定）**:"我现在只想你仅仅把音频的驱动调好,声音的界面能够给 2 个滑动的条能够调整声音的大小,分别代表系统的音量大小和闹钟的音量大小,然后给个基本的嘀嘀嘀嘀嘀嘀的声音临时接到闹钟和倒计时中,闹钟到了就响,倒计时结束了也提示,倒计时的声音大小接到系统音量大小中"。白噪音+动画想放到 JS 里做,以后再说。
+- **驱动 `bsp_codec`（新组件,约 120 行）**:I2S0 发送通道（STD/16bit 时隙,mclk 7 / bclk 15 / ws 46 / dout 45,`user_config.h` 新增 `PIN_I2S_*`）+ ES8311（I2C 总线 0 @0x30,从模式）;库 `espressif/esp_codec_dev ==1.3.6`（经代理 reconfigure 拉取,`managed_components` 入库）,`sdkconfig.defaults` 只开 `CONFIG_CODEC_ES8311_SUPPORT`。**不搬厂商 codec_board**——其 `codec_init.c` 无条件 include 已被 IDF 5.5.4 删除的 `driver/i2c.h`,原样编译不过（#83）。功放使能 = TCA9554 PP7（`bsp_exio_set_ns_mode`,此前从未被调用）,库的 `pa_pin` 置 -1（#84）（2026-12-11 补:`bsp_exio_init` 即拉低 NS_MODE,此前开机到 `bsp_codec_init` 之间功放是开的;`bsp_codec_init` 进来也先关,出声前开、收尾后关）。DMA 8×240 帧 = 120ms,单声道每段 480B,共 3.8KB 内部 RAM（#86;2026-12-11 补:I2S 发送通道 init 即按"单声道 + 左声道槽"初始化,与 `esp_codec_dev_open` 的最终配置相同——DMA 缓冲开机起就是这份、常驻不释放,首次出声不再重分配;此前按双声道 init,首次出声前占约 7.5KB,库首次 reconfig 才缩成 3.8KB）。库的 `open` 固定先 disable,故 open 前先 `bsp_codec_i2s_wake()` 预使能,消掉每次出声一条的 `E i2s_common` 日志（#85）。
+- **`app_audio` 实体化**:播放任务（PSRAM 栈 6KB,钉 core 1,prio 3）+ 8 项请求队列,入口（beep/preview/stop/set_vol）只入队。提示音程序合成:2.5kHz 正弦、每声 100ms、首尾 5ms 淡入淡出,节奏"嘀嘀嘀 嘀嘀嘀"（一轮 2.5s,末尾长间隔为循环时的轮间停顿）;三种请求——闹钟循环（闹钟音量档）/倒计时一轮（系统档）/试听一声,优先级 闹钟循环 > 倒计时一轮 > 试听。会话 = 功放开 → 200ms → codec 上电 → 300ms → 响 → 尾音静音 + 等 DMA 放空 160ms → codec 掉电 → 200ms → 功放关;1s 内又有请求不开合。两档音量 NVS `ll/audio`（2B,默认 100/100 用户定;滑条松手异步写）。20ms 一块写 DMA。
+- **事件接入**:`app_alarm_stop()` 里新增广播 `LL_EV_ALARM_STOPPED`（手动停与 30s 超时自停共用）;app_audio 订阅 `ALARM_FIRED`（循环）→ `ALARM_STOPPED`（停）;`TIMER_FIRED`（响一轮）。事件回调只入队。
+- **声音页 `ui_page_sound.c/.h`**:一级"声音"占位页换成真页——左上"声音"标题 + 系统音量/闹钟音量两行（标签 x18、滑条 x138 宽 416 高 10、数值 x570 右对齐）;拖动 200ms 一声试听、松手保存、只点没拖不写（2026-12-11 补:拖动中音量即时生效——`app_audio_set_vol_live` 只改内存不落盘,松手才落盘;试听用所拖那一档的音量,闹钟滑条试听=闹钟音量;闹钟响着时拖闹钟滑条,下一声"嘀"就是新音量）;滑条挂拖动归属标;布局见交互规范 4.7。
+- **爆音（本轮最费事的一处）**:首版按"codec 先上电稳定 → 再开功放"做,**开头必有一声"啪"**（用户听出）,结尾没声。读原理图确认功放是 NS4150B（CTRL 使能 + Bypass 脚,输入端耦合电容 + 150K/10K 电阻网络）后判断:功放一开,内部偏置要从 0 跳到电源的一半,而 codec 输出已偏在 1.65V,落差被功放原样放大;是直流瞬态,不经过音量档。靠分析定不下来的是"反过来会不会只是把'啪'挪个位置",于是**做了一版对比固件**:收到第一个请求（用户拖一下滑条）后跑两段——B 段"先功放 → 2s → codec → 1s → 嘀嘀"、C 段同顺序但开关动作离发声更远——请用户听。**用户答"B、C 全干净"** → 顺序固化。等待时间由对比用的 2s/1s 收到 200/300ms（首声延迟约半秒）,正式版用户复听:**"A 没有、B 可以"**（无"啪"、延迟可接受）。对比代码已删。教训 #82;流程规矩见 §7"听感类问题怎么定"。
+- **过程中改掉的另两处设计失误**（#87）:①试听最初复用"一轮"提示音,后一轮把前一轮截断、首尾相接变成长音 → 单独做成"一声嘀 + 100ms 间隔";②自检钩子在播放任务里"先发一声 → 睡 3 秒 → 再发一声",两声挤在一起 → 改为用户触发。
+- **上板验收（COM9,bin `0x2f38b0`,较上一版 `0x2e72f0` +49.4KB,分区余 63%,构建零告警）**:
+  - 驱动链路:`ES8311: Work in Slave mode` → `codec ready: I2S0 tx mclk 7 bclk 15 ws 46 dout 45` → 首次出声 `STD Mode 1 bits:16/16 sample_rate:16000` / `Open codec device OK`,播放无 write 错误。
+  - 声音页:用户来回拖两根滑条,试听约每 200ms 一声、松手 `async nvs write done: ll/audio`、复位后读回所设值 ✓。
+  - 倒计时:60 秒结束 `TIMEOUT!` → `beep mode=0 slot=0`（系统档一轮）✓。
+  - 闹钟:用户设 18:41 单次闹钟;串口侧只见重启后该条已从列表消失（"响完即删"已落盘）,触发那一刻不在抓包窗口内——响铃与停铃以用户真机验收为准（"4 对的"）✓。
+  - 用户原话:"20 秒后有声音""开头有啪的声音 结尾没有""出厂都默认 100 吧""4 对的";顺序定稿后复听"A 没有、B 可以"。
+  - 资源:内部 RAM before-init **187,639**（12-08 为 188,943,−1.3KB）、got-ip 约 **149.0KB**/最低 144.5KB（12-08 为 159,335,−10.3KB:I2S DMA 3.8KB + 驱动与库结构 + audio 任务）——got-ip 数字取自当日同代码另一轮抓包（最终固件那次开机首扫 `NO_AP_FOUND`、10s 退避后 15.2s 才连上,落在抓包窗口外,属既有六态机的正常重试）;LVGL 池 free **8,005,500**/8,383,848（12-08 为 8,016,708,−11.2KB,声音页对象替代占位页）;flush perf avg 39~40 / max 40~44ms 不变。
+  - **2026-12-11 复测**（收工自查修正后:试听音量跟手/功放开机即关/I2S 改单声道 init/夜灯冻结/滑条命中区;`E:\_llclean` 全量干净构建,bin `0x2f3960`）:内部 RAM before-init **187,751**、after-init 159,851、after-start 159,615（最低 157,795）、got-ip **152,951**/最低 148,519——**较 12-10 的 got-ip +3.9KB,就是 I2S 改单声道 init 省下的那半 DMA 缓冲**（12-10 按双声道 init,首次出声前占 7.5KB）;LVGL 池 free 8,004,748/8,383,824;flush perf avg 39~40 / max 40~42ms;自测固件实测会话前后内部堆 155,851→155,851,首次出声 DMA 缓冲不再重分配。详见 §8 当日行。
+- **可复用的设计要点**:①出声链路的**开关顺序是硬件决定的契约**,不是可以按直觉调整的实现细节——拿不准就做对比实验让耳朵定;②短提示音不必进固件资源表,程序合成几十行、改频率/节奏只动一个宏;③"会话"把上下电、音量同步、请求抢占收在一处,入口永远只是入队;④会话保持时间要匹配重开成本:重开半秒就保持 1s。
+- **遗留**:白噪音/音乐/动画（正式声音中心,稿 05,用户想放 JS 里做）;录音 ES7210 未接;固件资源表里的正式铃音。若将来嫌首声半秒延迟,可评估"功放与 codec 常开"（空闲电流估约 10mA 量级,器件手册口径,未实测）。
+
 ---
 
 ## 7. 开发规范
@@ -865,6 +893,14 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - **仍须先问**：①计划外发现的问题（不在当前任务范围的 bug/不符）——只报告不动手，用户说一并处理才做；②不可逆或影响硬件的操作：删文件、擦 flash、改 `partitions.csv`/`sdkconfig.defaults`、动屏配置寄存器的实验（PROJECT_MEMORY #57 铁律）；③提交推送：用户说"提交/推送/收工提交"时直接做（含 push），未提则不自动 commit。
 - 背景：2026-11-23 WiFi 内存档案对账时未经确认就夹带改动了 PROJECT_MEMORY，被用户叫停——被叫停的是"夹带计划外改动"，不是改文件本身；原"任何改动先报原文"一刀切在长任务里产生大量无效往返，2026-12-03 用户要求提高自动化，按此收窄。配套：`.claude/settings.local.json` 放行 Edit/Write 与构建烧录模板命令；Bash 规则为整条前缀匹配，少用 `cd … && …` 复合命令、用绝对路径。
 
+**听感类问题怎么定（2026-12-10 立,来自开头"啪"声）**
+
+爆音/杂音/响度这类**只能靠耳朵判断**的问题，不要靠推理替用户下结论，也不要一版一版试：
+- 把候选方案（开关顺序、等待时长、音量曲线…）做成参数，**一版固件里分段各放一次**，段与段之间用不同的响声次数区分（如"嘀嘀"两声一段、"嘀嘀嘀"三声一段）；
+- 触发时机交给用户（如"到声音页拖一下滑条才开始"），别按开机时间自动跑——用户没在听就白跑了；
+- 请用户回答"哪一段有问题"，一轮出结论；自检代码验收后删除。
+教训来源：PROJECT_MEMORY #82。
+
 **落地注意：**
 - 厂商例程部分源码是 C++（如 08 例程 `main.cpp`、03 例程 `i2c_equipment.cpp`）——移植时改写为 C（代码量不大）或保留其 C++ 驱动并外包 C 接口
 - 引入 C++ 组件时 C++ 运行时由 IDF 自动链接，体积略增，可接受
@@ -876,6 +912,8 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 | 日期 | 变更内容 |
 |------|----------|
+| 2026-12-11 | **收工自查 + 提交（用户："先收工，再提交"；中途授权"一切操作，不要再让我确认"）**。六份文档分 8 路逐章对照代码（3200 余行全文通读,可核实的陈述逐条到代码/配置里核）,翻出并改正**文档不符 60 余处**——需求状态残留 V1.5→V1.6、"五态机"系数错→六态、天气/提醒页与息屏/低电分级/贪睡/滚轮微调/编辑闹钟等未实装项补状态标注、架构事件表（TIMER_STATE 当前无订阅者/ORIENTATION 流向/BATTERY_STATE 载荷/`BUTTON_TIME_SET` 未定义）与任务表（实名 `LVGL`/`motion`,设计稿行标注）、设置页竖线 75%、两次 bin 增量算术（+53→+35KB、+49.6→+49.4KB）、花屏/ROT/栈搬迁/内存池等待办状态回填、NVS `audio` 每次写 96B、PSRAM 现状段、SNTP/测试闹钟/net 任务栈等过时口径;六份文档头部各加一条 12-11 勘误（版本号不变）。**代码与定稿不符 5 处,已修（UI 跟踪 U10a.7）**:①声音页拖动试听用的是松手前的旧音量 → 新增 `app_audio_set_vol_live`,拖动中即时生效、松手才落盘;②开机到 `bsp_codec_init` 之间功放常开（TCA9554 输出寄存器默认 0xFF）→ `bsp_exio_init` 设输出即拉低 + init 进来先关;③I2S 按双声道 init、首次出声前 DMA 占 7.5KB → 按单声道 + 左声道槽 init,开机起 3.8KB 常驻;④小夜灯"夜间冻结"漏了触摸路径 → `app_power_notify_activity` 补判断;⑤显示面板滑条命中区"规范与注释写了外扩 8px、代码没有" → 补 `lv_obj_set_ext_click_area`。另修 20 余处过期代码注释（bsp_lcd/bsp_power/main/ui_home_cards/app_clock/app_event/ui_panel_network/ui_page_hourglass/sdkconfig.defaults/bootloader hooks/app_alarm/app_net.h 等）。PROJECT_MEMORY 新增 #88~#93。**上板**:自测固件（临时钩子,验完已删）开机 20s 小音量试听一声——`Open codec device OK` → `beep mode=2 slot=0 vol=30`,会话前后内部堆 155,851→155,851（首次出声 DMA 缓冲不再重分配）,零 E/Guru;最终代码**全量干净构建**（另起 `E:\_llclean` 从零编译,顺带验证 sdkconfig.defaults 与组件依赖在干净目录下可独立构建）后重烧:7 页导航 5.46s / UI ready 5.48s / got-ip 5.84s / SNTP 6.55s,零 Guru/assert/看门狗;内部 RAM before-init **187,751**（12-10 为 187,639）、after-start 159,615、got-ip **152,951**/最低 148,519（12-10 约 149.0KB,**+3.9KB = I2S 单声道 init 省下的 DMA 缓冲**）;LVGL 池 free 8,004,748/8,383,824;flush perf avg 39~40 / max 40~42ms;bin `0x2f3960`（较 `0x2f38b0` +176B）。**教训**:增量构建的过期对象会带偏内存数字——同一份代码,增量构建 before-init 读到 183,487,干净构建 187,751;记入文档的内存数字以干净构建为准（#93） |
+| 2026-12-10 | **声音第一版（UI 跟踪 U10a;需求升 V1.6/交互规范升 V1.13/架构升 V1.3;详记 §6.9 十八）**:用户把范围收窄为"驱动调好 + 两根音量滑条（系统/闹钟）+ 一段嘀嘀声临时接闹钟和倒计时"。新组件 `bsp_codec`（I2S0 + ES8311,库 esp_codec_dev 1.3.6,自写约 120 行不搬厂商 codec_board;功放使能 = TCA9554 PP7）;`app_audio` 实体化（播放任务 + 请求队列、程序合成"嘀嘀嘀 嘀嘀嘀"、两档音量 NVS `ll/audio` 默认 100/100）;新事件 `LL_EV_ALARM_STOPPED`（`app_alarm_stop()` 里发）;声音页 `ui_page_sound` 两根滑条替换占位页。**开头"啪"声**:首版"codec 先上电再开功放"真机必响 → 做对比固件请用户听两段（"B、C 全干净"）→ 顺序定为"先功放后 codec、结束反过来",等待收到 200/300ms,复听"A 没有、B 可以"。资源:固件 +49.4KB（`0x2f38b0`）、内部 RAM −10.3KB、LVGL 池 −11.2KB、flush perf 不变。过程坑 PROJECT_MEMORY #82~#87;§7 新规矩"听感类问题怎么定" |
 | 2026-12-08 | **收工复核**:HEAD `28d426a`（收工自查提交）重建重烧（首次烧录遇 COM9 busy,按 #21 重试即过）;esptool 触发复位后立即抓开机日志——`App version: 28d426a`（无 -dirty）、Compile time 10:44:41;storage_task @1.27s / power service ready @1.97s（boot key ok）/ 7 页导航 @5.42s / UI ready @5.44s / got-ip 5.74s / SNTP 7.72s CONNECTED;内部 RAM before-init 188,943、got-ip 159,335（最低 154,867）、LVGL 池 free 8,016,708——与 12-07 记录逐字相同（U12b 新增的两个 bool 不占内部 RAM）;flush perf avg 40 / max 41ms 同级;零 Guru/assert/看门狗。板上夜间开关=开、时段 18:00-08:00（用户测试所留）,上午不在时段、未自动进入,符合预期。bin `0x2e72f0`。**板上固件=仓库 HEAD 的代码（本条记录提交仅改文档）**。抓开机日志的可行做法留档:esptool `chip_id --after hard_reset` 触发复位后同一命令里立刻起 probe（复位后 COM 口消失 1~2s,probe 自带重试）,单独起 probe 会晚几十秒、丢掉开机头部 |
 | 2026-12-08 | **收工自查（U12b 落地后逐章节回扫,改 4 处）**:①架构 §11a 小夜灯表"触发"行仍写 `key_task` 100ms 轮询 → 20ms + 开机 3s 保护期;②`app_ui.c` 文件头注释只写"时段内 30s 自动进入" → 补电源键短按手动进入;③`app_ui_nav.c` touch_cb 注释补"手动进入的退后本次时段内不再自动进";④需求 V1.5 修订记录"当晚上板验收"系笔误（实为上午）→"当天"。其余章节核对一致:六份文档版本引用（需求 V1.5/交互 V1.12/架构 V1.2）、短按口径（<800ms 进 / 2s 关机 / 中间死区 / 开机 3s）、手动进入规则、"短按=息屏"作废标注、UI 跟踪 U12b/§3.3/§6、PROJECT_MEMORY #81。代码改动仅注释 |
 | 2026-12-08 | **电源键短按进入夜间模式（UI 跟踪 U12b;需求升 V1.5/交互规范升 V1.12/架构升 V1.2;详记 §6.9 十七）**:小雪说夜间页好看,用户想一键进入;先核对理解再做,两轮定稿——KEY1 短按（<800ms）立即进入、不看开关/时段;手动进的**只有触摸能退**（短按不退、时段/开关不踢、过了时段也不退）;触摸退后**本次夜间时段内不再自动进入**（用户纠正,原我按"照旧 30s 再进"理解）;按住 2s 关机不变、800ms~2s 松手不动作、**开机 3s 后才响应按键**（用户方案,替代我提的"等松手",顺带盖住"电池模式开机按久了被计成长按关机"的既有隐患）。实现只改 `app_power.c/.h`:夜间状态机加"手动来源"与"自动进入静音"两个状态、`night_set` 加 manual 参数、key_task 重写（20ms 轮询+消抖、短按/长按/死区、long_fired）。原"短按=亮屏/息屏"规划作废。上板:开关关+时段外状态 `KEY1 short-press (60ms)` → `night mode on (manual)`,一次通过;用户验收 ✓。bin `0x2e72f0` |
@@ -885,10 +923,10 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 | 2026-12-07 | **U12 夜间主题落地（UI 跟踪 U12;需求升 V1.4/交互规范升 V1.11/架构升 V1.1;详记 §6.9 十六）**:①`app_ui.c` 新增 `night_layer_*`——top layer 整屏夜间页覆盖层,进入夜间模式盖在当前页面上、触摸一下拿开原样恢复,亮度与页面同一时刻切换;订阅 `LL_EV_NIGHT_MODE` 挂/收 + 常驻 1s `night_poll` 自愈（事件拿锁失败最多滞后 1s）;夜间页吃触摸 + 拖动归属标;隐藏时 timer 挂起;②夜间页内容四轮真机定稿:只放一个居中的 160px 时间（`font_noto_num_160` 新字库,192px 版嫌大已删）,时/冒号/分三个定宽 label 防冒号闪烁抖动,y=11、冒号再抬 18px 对齐数字中心;原"主页 v1 深色版式作夜间基准"方案作废,日期/星期/闹钟/电池均不显示;③开机行为:先正常显示页面,30s 后进夜间（曾做"开机即夜间页",用户改回）;`app_clock_init` 末尾先读一次 RTC（主页开机首秒不再 `--:--`）保留;④`app_alarm_next()` 下一条闹钟按周几规则进引擎,主页时钟卡 🔔 行改用（修"周五晚上把工作日闹钟当下一条"）;⑤`tools/fonts` 工具链落档（便携 node+lv_font_conv 在 `.tools/` 不入库）。真机验收:开机→30s 进夜间→触摸退出→再进,flush perf 同级;夜间页版式用户目视通过（横幅/小夜灯盖在其上为 z 序推断,未单独目视）。bin `0x2e70e0`。**提交后 HEAD 重建复核**:提交 `c6859e6` 后重建重烧,开机 `App version: c6859e6`（无 -dirty）、`cred loaded` → 5.8s 拿 IP → 6.5s 对时 CONNECTED → 32.5s 进夜间,零 Guru/assert;bin 仍 `0x2e70e0`,**板上固件=仓库 HEAD**。提交前二次自查另修了 6 处过时的代码注释（app_ui 文件头/主页段/夜间层段、app_power.h、app_alarm.h、ui_home_cards.c——还写着"布局勿改/夜间基准样式/时钟卡与夜间层共用"） |
 | 2026-12-07 | **配网收尾（UI 跟踪 U8p）**:①错密码→"密码错误"终态用户自测 ✓;②**LVGL 断言处理改 `abort()`**（用户定"改重启"）——`components/bsp_common/ll_lvgl_assert.h` 定义 `LV_ASSERT_HANDLER abort();`,顶层 CMake `idf_build_set_property(COMPILE_OPTIONS "-include;<头>" APPEND)` 全局强制包含,抢在 `lv_conf_internal.h` 的 `#ifndef` 之前（Kconfig 只有 `LV_ASSERT_HANDLER_INCLUDE`,处理函数本体没开口）;踩坑:全局 `-include` 连 `.S` 汇编也过预处理器 → 头里按 `__ASSEMBLER__` 跳过。反汇编 `lv_event_add`:原来 NULL 分支的 `j 自身` 变为调用 abort;③扫描列表释放后回看为空——用户定不改;④凭据读写保护组——向用户解释代价（整片 flash 加密+efuse 不可逆）,用户定**不做**（自用设备,明文可接受）。bin `0x2db8e0`,开机自动连正常 |
 | 2026-12-04 | **U8 配网落地（UI 跟踪 U8.1~U8.6;需求升 V1.3/交互规范升 V1.10/架构升 V1.0）**:①`app_net` 重写为正式版——常驻 net 工作任务独占全部 `esp_wifi_*` 调用、`nvs_enable=false`、凭证唯一真相 NVS `ll/wifi_cred`（硬编码热点 WIFI_TMP_SSID/PASS 删除）、五态机（未配置/连接中/已连接/无网络/未连接/密码错误）、退避 10s→1min→5min→10min、认证类失败 3 次停（紧随其后的 205 连算）、拿到 IP 后 `esp_sntp_restart`、无网络 10 分钟重探、自断显式标志、扫描被"正在连接"拒绝时等 1s 重试;②设置→网络面板 `ui_panel_network`（主视图/扫描列表同面板切换,密码键盘为二级页,连接键右上角、密码明文无光标）+ 主页 WiFi 卡（替换天气占位,居中三行,24px 热点名,4 格信号柱常驻淡色）+ 五态文案/热点名截断/信号柱三个共用工具;③**LVGL 对象内存迁 PSRAM**（§6.9 十五:内置 64KB 池装不下列表+键盘 → `CONFIG_LV_USE_CUSTOM_MALLOC` + `bsp_lcd/lv_mem_psram.c`,内部 RAM +63.8KB,`-u lv_mem_init` 强制链接）;④`tools/fonts/symbol_check.py` 字形校验（纠正一次"返回箭头渲染不出"的误报）。真机验收:开机自动连/关热点 200→退避→重连 17s 闭环/扫描 15~20 AP/错密码→对密码→CONNECTED/重启 `cred loaded`→8.6s IP→13.2s 对时;flush perf avg 40ms 同级。坑表 PROJECT_MEMORY #65~#72、§1a 两条约束（WiFi 新契约、ISR 不碰 LVGL 堆）、§2 24~27 条。bin `0x2dbc50`。未上板项:错密码 15→205 连算的"密码错误"终态仅日志推演。bin `0x2dbca0`（提交后 HEAD 重建复核,板上固件=HEAD `e62817b`;本次复核仅文档改动） |
-| 2026-12-03 | **U7 设置页开工:闹钟管理迁入设置,一级页面 9→8（UI 跟踪 U7.0~U7.5）**:用户提议"闹钟放一级横滑太突兀"并定稿——一级只留"一瞥即得"的内容页,闹钟列表/开关/新建归"设置 → 闹钟"分类;设置页按稿 09 左分类列表+右内容面板,去掉返回箭头（一级页横滑即回）,标题"设置"放左列上方,分类切换页内完成（160ms 滑动,记住上次选中）;"电源管理"分类去掉（全为自动行为）;**五轮目视调整定稿视觉**:分类 16px/项高 23、标题与分类文字同一左缘、列表与面板间 1px 淡蓝内缩竖线（60% 高居中）、右面板 470×149;标题白色不单独提亮（守主题规范,用户定）;新建闹钟仍为二级页,**nav 两级栈核实无需升级**。代码:新建 `ui_page_settings.c/.h`（5 分类+右面板,占位面板×4）;`ui_page_alarms.c` 面板化（列表行高 30 可滚动+空提示+添加按钮,新建页原样）;"+`app_ui.c` k_pages 去闹钟→8 页、设置换真页;`UI_PAGE_COUNT` 8;沙漏索引 3→2;CMake 加文件。构建 ✓ 零 warning,bin `0x2d6ee0`;**上板验收待板子插回**（烧录时 COM9 已消失,系统只剩另一项目的 MCU-Link COM8）。文档:需求升 **V1.0**（§四+变更记录）/交互规范升 **V1.7**（4.3 顺序与页点/4.5/4.11/页面清单）/架构（头部导航补注/组件树/§10）/UI 跟踪（头部/§1/§3.1/§3.2/U4/§6）/进度（头部与 §1/§3/§5 #3 #14 版本与状态）。预留"时钟卡 🔔 行点击直达闹钟列表"（用户:语音控制时代再议）。**上板验收 ✓（用户目视,串口日志零 Guru）**:8 页到头即停/分类切换/新建保存即刷新/横幅在非主页弹出并可停/复位不丢。**顺带（用户要求）**:响铃横幅从主页 screen 子对象迁到 **top layer**,全页面可见可停——原挂主页且靠主页 1s timer 轮询,离页既看不到也停不了;现 ALARM_FIRED 事件持锁即弹,常驻 1s 轮询收起（需求 §1 新条款 V1.0、交互规范 4.5、PROJECT_MEMORY #59）。最终 bin `0x2d6fc0` |
+| 2026-12-03 | **U7 设置页开工:闹钟管理迁入设置,一级页面 9→8（UI 跟踪 U7.0~U7.5）**:用户提议"闹钟放一级横滑太突兀"并定稿——一级只留"一瞥即得"的内容页,闹钟列表/开关/新建归"设置 → 闹钟"分类;设置页按稿 09 左分类列表+右内容面板,去掉返回箭头（一级页横滑即回）,标题"设置"放左列上方,分类切换页内完成（160ms 滑动,记住上次选中）;"电源管理"分类去掉（全为自动行为）;**五轮目视调整定稿视觉**:分类 16px/项高 23、标题与分类文字同一左缘、列表与面板间 1px 淡蓝内缩竖线（75% 高居中）、右面板 470×149;标题白色不单独提亮（守主题规范,用户定）;新建闹钟仍为二级页,**nav 两级栈核实无需升级**。代码:新建 `ui_page_settings.c/.h`（5 分类+右面板,占位面板×4）;`ui_page_alarms.c` 面板化（列表行高 30 可滚动+空提示+添加按钮,新建页原样）;"+`app_ui.c` k_pages 去闹钟→8 页、设置换真页;`UI_PAGE_COUNT` 8;沙漏索引 3→2;CMake 加文件。构建 ✓ 零 warning,bin `0x2d6ee0`;**上板验收待板子插回**（烧录时 COM9 已消失,系统只剩另一项目的 MCU-Link COM8）。文档:需求升 **V1.0**（§四+变更记录）/交互规范升 **V1.7**（4.3 顺序与页点/4.5/4.11/页面清单）/架构（头部导航补注/组件树/§10）/UI 跟踪（头部/§1/§3.1/§3.2/U4/§6）/进度（头部与 §1/§3/§5 #3 #14 版本与状态）。预留"时钟卡 🔔 行点击直达闹钟列表"（用户:语音控制时代再议）。**上板验收 ✓（用户目视,串口日志零 Guru）**:8 页到头即停/分类切换/新建保存即刷新/横幅在非主页弹出并可停/复位不丢。**顺带（用户要求）**:响铃横幅从主页 screen 子对象迁到 **top layer**,全页面可见可停——原挂主页且靠主页 1s timer 轮询,离页既看不到也停不了;现 ALARM_FIRED 事件持锁即弹,常驻 1s 轮询收起（需求 §1 新条款 V1.0、交互规范 4.5、PROJECT_MEMORY #59）。最终 bin `0x2d6fc0` |
 | 2026-12-03 | **收工自查（另一 agent 工作接力收官,逐文档回扫 18 处残留,纯文档无代码）**:进度 §2 依赖表/分区要点补 littlefs 与 storage、§4 代码树补 storage 分区与 littlefs 组件、§5 #6 补 RASET 结论/#11 余量更新到 128.1K、§6.2 "局部刷新复活"补六轮实验结论/"为语音腾内部 RAM"第④项改已收官（LVGL 已搬、swdraw 暂缓）/"统一 Flash 任务后续"LittleFS 勾销、§6.3 未决项方案 1 补 12-03 实验、§6.9 九余下可搬加后记/十加"预测已被十一修正"后记;PROJECT_MEMORY #38 补 LVGL 已搬、内部 RAM 总账按时间重排并补 LittleFS −1.7KB、数据地图分区表 storage 由"规划"改"已落地";架构 §1 资源约束/§5 ui_task 栈列/§6 内存约束三处余量更新到 128K/94.5K。**固件复核**:HEAD 重建 bin `0x2d6910` 与 LittleFS 落地时记录的 `0x2d6ce0` 差 976B,核对代码/sdkconfig 均无差异（中间状态所致）,已重烧使板子=仓库,启动日志全正常 |
 | 2026-12-03 | **协作流程规矩收窄（§7"改文件前的确认范围",纯流程无代码）**:原"任何改动先报原文等点头"一刀切 → 方案点头=改动授权、计划内直接做、总结列清单;计划外发现只报告;删文件/擦 flash/改分区表与 sdkconfig.defaults/屏寄存器实验仍先问;用户说提交才 commit+push。配套 `.claude/settings.local.json` 加通配 allow（Edit/Write、构建烧录模板前缀、读类命令）替代 166 条精确规则零覆盖的现状。#57 事故链作为"不全自动"的依据入档 |
-| 2026-12-03 | **LittleFS 大文件接口落地（§6.9 十四,存储第二阶段收官）**：partitions.csv 加 storage 分区（3M @ 0xC10000,架构 §7.4 布局兑现）;`joltwallet/littlefs ^1.23.1` 依赖引入;`app_storage` 扩展 `/store` VFS 大文件接口（write/read/delete/size,全经 storage_task 内部栈,flash 纪律不破,单次上限 512KB）;挂载时序修正（init 返回=NVS+FS 双就绪,消除窗口）;上板自测五判据 ALL PASS;**内存代价实测仅 ~1.7KB**;bin `0x2d6ce0`（+53KB）。JS 脚本/静态资源/相册的板载存储就绪 |
+| 2026-12-03 | **LittleFS 大文件接口落地（§6.9 十四,存储第二阶段收官）**：partitions.csv 加 storage 分区（3M @ 0xC10000,架构 §7.4 布局兑现）;`joltwallet/littlefs ^1.23.1` 依赖引入;`app_storage` 扩展 `/store` VFS 大文件接口（write/read/delete/size,全经 storage_task 内部栈,flash 纪律不破,单次上限 512KB）;挂载时序修正（init 返回=NVS+FS 双就绪,消除窗口）;上板自测五判据 ALL PASS;**内存代价实测仅 ~1.7KB**;bin `0x2d6ce0`（+35KB）。JS 脚本/静态资源/相册的板载存储就绪 |
 | 2026-12-03 | **屏幕异常事故与恢复（§6.9 十三）**：RASET 实验把屏 Gamma 打花（竖纹）→ 恢复 v1 部分见效 → v2 拼凑 Deep Standby 进入序列（手册未给字节）把屏挂进深度待机 → 叠加背光宏用反+复位方式用错两轮误导 → **整板断电救回,屏正常**。四条铁律入 PROJECT_MEMORY #57（实验收尾带恢复/手册没给不拼凑/目视为准/宏含义必查）。最终用户确认正常显示,板上正式固件 `0x2ce0d0` |
 | 2026-12-03 | **RASET 六轮实验复盘（§6.9 十二,悬而未决）**：官方手册 V0.5（乐鑫镜像）P21 标注 RASET/PTLAR 支持 QSPI;乐鑫 issue #666 官方"欢迎实验反馈"。裸屏实验 v1~v6 拿不到干净判据:RAMRD/RAMRDC 读回全 FF（rx_param 的 quad 读走单线屏不响应,手册读命令列不含 QSPI,#56）;视觉判据被显示异常污染。**结论悬而未决**——S1.7 旧结论置信度同步下降。重启前置:逻辑分析仪/厂商参考时序/DSPI 接口。手册 PDF 入库 tools/;教训 #55（异步 tx_color 与命令交错竞态,#API 返回 OK≠屏收到正确序列） |
 | 2026-12-03 | **修正:S3 无 PPA,2D-DMA 旋转卸载不可行（§6.9 待办区,教训 #54）**：此前口误"S3 有 2D-DMA 可硬件旋转"——查证 soc_caps:PPA 是 P4 外设,S3 的 AHB GDMA v1 纯搬运;S3 真有的是 JPEG 硬解码器（只帮图片解码不帮刷屏,独立优化线）。待办"2D-DMA 旋转卸载"划掉。教训:跨芯片外设能力必查 soc_caps,不能凭印象 |
@@ -1012,4 +1050,4 @@ USB-Serial-JTAG（→ 电脑虚拟 COM 口）
 2. 电平语义不可靠:未插入时芯片侧悬空（读数不定）;插主机后 D+ 仍高（设备 1.5K 上拉）,D- 被主机 15K 下拉;充电器行为不一（有的短接 DP/DM、有的全悬空）;
 3. **USB-Serial-JTAG 模式下芯片不暴露 VBUS 状态寄存器**（查 `usb_serial_jtag_reg.h` 无 vbus 位;OTG 模式 GOTGCTL 有 vbusvalid 但切 OTG 即失去 Serial-JTAG,因小失大）。
 
-**定论（2026-11-14 修订,最终）**：采用**电池电压沿检测**（用户提出,零硬件）：插入 USB 瞬间充电电流抬升端电压 +0.1V 级跳变、拔出瞬间回落（满电时最弱 ~0.03V）、正常放电缓变（≤2mV/5s 采样周期）——以相邻采样差值的阶跃沿判定插拔,阈值 +50/-25mV、连续 2 次确认去抖（防大负载瞬变的内阻压降假沿）。**STAT 飞线（GPIO5）弃用**,相关代码移除,飞线存量可不拆;不做多信号协同（单一路径纯软件推断,用户决策）。开机初值：首测电压 ≥4100 判外电在线。残余边界：满电插拔沿最弱,偶发漏检时显示状态滞后,由后续插拔或跌破 4100 自愈,无功能损害。
+**定论（2026-11-14 修订,最终）**：采用**电池电压沿检测**（用户提出,零硬件）：插入 USB 瞬间充电电流抬升端电压 +0.1V 级跳变、拔出瞬间回落（满电时最弱 ~0.03V）、正常放电缓变（≤2mV/5s 采样周期）——以相邻采样差值的阶跃沿判定插拔,阈值 +50/-25mV、连续 2 次确认去抖（防大负载瞬变的内阻压降假沿）；实现后细化为"候选 + 一拍验证"：超阈值拍记为候选，下一拍反向回落 ≥15mV 判假沿丢弃，否则确认。**STAT 飞线（GPIO5）弃用**,相关代码移除,飞线存量可不拆;不做多信号协同（单一路径纯软件推断,用户决策）。开机初值：首测电压 ≥4100 判外电在线。残余边界：满电插拔沿最弱,偶发漏检时显示状态滞后,由后续插拔或跌破 4100 自愈,无功能损害。

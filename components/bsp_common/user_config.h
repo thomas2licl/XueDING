@@ -49,6 +49,14 @@
 #define PIN_VBAT_ADC      (GPIO_NUM_4)    /* VBAT→200K→GPIO4→100K→GND,分压 1/3,ADC1_CH3 */
 #define PIN_KEY_PWR       (GPIO_NUM_16)   /* KEY1 电源键:按下拉低,硬件同时使能电池供电 MOS */
 #define PIN_KEY_BOOT      (GPIO_NUM_0)    /* BOOT 键:板上唯一未用按键,运行期作普通输入(按下拉低,外部上拉);U6 小夜灯长按 2s 开关（2026-12-03 用户定,首试） */
+
+/* 音频 I2S0（原理图 V2 + 例程 08_Audio_Test 的 board_cfg "S3_LCD_3_49" 交叉核实,2026-12-10 S3）
+ * 与本项目其他引脚无冲突。网络名 I2S_DSDIN/DSOUT 是从 codec 侧命名的（"数据进 codec"= DAC 输入） */
+#define PIN_I2S_MCLK      (GPIO_NUM_7)
+#define PIN_I2S_BCLK      (GPIO_NUM_15)
+#define PIN_I2S_WS        (GPIO_NUM_46)
+#define PIN_I2S_DOUT      (GPIO_NUM_45)   /* S3 输出 → ES8311 DSDIN（DAC 数据输入） */
+#define PIN_I2S_DIN       (GPIO_NUM_6)    /* ES7210/ES8311 数据输出 → S3（录音,语音阶段再接） */
 /* 注:ETA6098 STAT 曾飞线 GPIO5 作充电检测,S1.6.6 起弃用（改电压沿检测纯软件推断）,飞线存量可不拆 */
 
 /* TCA9554 IO 扩展器引脚 */

@@ -1,8 +1,8 @@
 /* ui_panel_display — 显示面板（U12a.4,2026-12-03 用户定稿）
  *
  * 布局（设置页右面板 470×149;2026-12-03 用户三轮反馈定:三行,夜间模式开关挪到时段行右侧,
- * 两根滑条行距 38px、命中区留 12px 空档不再误触;面板内字体统一 24px,行标签按 4 字宽两端对齐）:
- *   亮度       [滑条 322×10]                       ← 拖动实时预览背光,松手落 NVS;命中区外扩 8px
+ * 两根滑条行距 34px、两行命中区之间留 8px 空档不再误触;面板内字体统一 24px,行标签按 4 字宽两端对齐）:
+ *   亮度       [滑条 322×10]                       ← 拖动实时预览背光,松手落 NVS;命中区上下各外扩 8px
  *   夜间亮度   [滑条 322×10]                       ← 同上;松手后预览再保持 2s 再按当前模式恢复
  *   时段 [起 小时滚轮] 至 [止 小时滚轮]  夜间模式 (开关) ← 滚轮松手（RELEASED）才落 NVS;
  *                                                            开关右缘对齐滑条右端;关=立刻退出夜间
@@ -34,11 +34,12 @@ static const char *TAG = "ui_display";
 #define SL_X       118                      /* LAB_X + LAB_W + 12 */
 #define SL_W       322                      /* 右端 440;开关右缘对齐此 */
 #define SL_H       10
-#define SL1_Y      18                       /* 亮度滑条 18..28:命中区 10..34（2026-12-03 用户:原 y=10 贴屏顶难触,下移） */
-#define SL2_Y      52                       /* 夜间亮度滑条 52..62:命中区 44..68（与上行留 10px 空档） */
+#define SL_HIT_PAD 8                        /* 轨道细:触摸命中区上下各外扩 8px（2026-12-11 补;此前注释写了外扩、代码漏了） */
+#define SL1_Y      18                       /* 亮度滑条 18..27:命中区 10..35（2026-12-03 用户:原 y=10 贴屏顶难触,下移） */
+#define SL2_Y      52                       /* 夜间亮度滑条 52..61:命中区 44..69（与上行命中区留 8px 空档） */
 #define RL_Y       80                       /* 滚轮 80..148（2026-12-03 用户:时段行整体下移,离滑条远些） */
 #define RL_LINE_SP 2                        /* 行距（默认主题给 6,过高） */
-#define RL_H       68                       /* ≈2.2 行(29+2):选中行完整,上下邻行各露 ~18px */
+#define RL_H       68                       /* ≈2.2 行(29+2):选中行完整,上下邻行各露 ~14px */
 #define RL_W       60                       /* "22时" 24px ≈50 + 内边距 8 */
 #define RL1_X      SL_X
 #define TO_X       (RL1_X + RL_W + 8)
@@ -74,6 +75,7 @@ static lv_obj_t *make_slider(lv_obj_t *parent, int32_t y, bool night_slot)
     lv_obj_t *sl = lv_slider_create(parent);
     lv_obj_set_size(sl, SL_W, SL_H);
     lv_obj_set_pos(sl, SL_X, y);
+    lv_obj_set_ext_click_area(sl, SL_HIT_PAD);       /* 命中区外扩（与声音页滑条同一做法） */
     lv_slider_set_range(sl, BRIGHT_MIN, BRIGHT_MAX);
     /* 轨道用弱化灰:原用 UI_COL_PANEL 在深底上近纯黑,看不到满位在哪（2026-12-03 用户反馈） */
     lv_obj_set_style_bg_color(sl, lv_color_hex(UI_COL_WEAK), LV_PART_MAIN);

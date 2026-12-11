@@ -28,7 +28,7 @@ extern "C" {
 typedef struct {
     uint16_t vbat_mv;    /* 电池电压 mV */
     uint8_t percent;     /* 电量百分比 0-100（查表估算） */
-    bool charging;       /* 充电中（STAT 低） */
+    bool charging;       /* USB 在线（电池电压沿检测判定;原 STAT 飞线方案已弃用） */
 } ll_battery_state_t;
 
 /* 显示/夜间配置（NVS blob 本体;新增字段须放末尾,len 不符即回落默认） */
@@ -48,7 +48,8 @@ const ll_display_cfg_t *app_power_display_cfg(void);
 bool app_power_is_night(void);
 
 /* 任何用户触摸 → 夜间模式立即退出 + 重计 30s（nav 层 touch_cb 调,LVGL 上下文免锁）;
- * 手动（短按）进入的被触摸退出后,本次夜间时段内不再自动进入 */
+ * 手动（短按）进入的被触摸退出后,本次夜间时段内不再自动进入。
+ * 小夜灯亮着时不退（夜间冻结）,只刷新活动时间 */
 void app_power_notify_activity(void);
 
 /* 松手:写入配置并落 NVS;预览值再保持 2s,之后按当前模式恢复到对应档的亮度
