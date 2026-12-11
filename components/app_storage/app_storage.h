@@ -41,7 +41,9 @@ esp_err_t app_storage_nvs_set_blob(const char *ns, const char *key,
                                    const void *data, size_t len);
 
 /* 异步写：数据在入队前复制，返回 ESP_OK 仅表示成功入队，不代表已落盘。
- * 实际写入结果由 storage_task 记录日志，适合 slow_tick 等不能阻塞的上下文。 */
+ * 实际写入结果由 storage_task 记录日志（失败不回报、不重试）。
+ * 现役调用方：闹钟单次响完自删（slow_tick 上下文）、声音音量与显示配置（界面任务松手时,不宜原地等写完）。
+ * 队列满时入队最多阻塞 APP_STORAGE_NVS_TIMEOUT_MS（与同步接口同一超时）。 */
 esp_err_t app_storage_nvs_set_blob_async(const char *ns, const char *key,
                                          const void *data, size_t len);
 

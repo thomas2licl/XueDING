@@ -37,8 +37,9 @@ esp_err_t app_audio_preview(ll_audio_slot_t slot);
 esp_err_t app_audio_stop(void);
 
 uint8_t app_audio_get_vol(ll_audio_slot_t slot);
-/* 设音量并异步落盘（重启不丢）——松手时调;下一声"嘀"起就用新值 */
-void app_audio_set_vol(ll_audio_slot_t slot, uint8_t vol);
+/* 设音量并异步落盘（重启不丢）——松手时调;下一声"嘀"起就用新值。
+ * 返回 ESP_OK = 已交给 storage_task（不代表已写完,结果由 storage_task 记日志） */
+esp_err_t app_audio_set_vol(ll_audio_slot_t slot, uint8_t vol);
 /* 只改内存值、不落盘:拖动过程中每一步都调,试听和正在响的闹钟立刻按新音量走。
  * 松手仍要调 app_audio_set_vol 落盘（值没变就不必调,免得白写 flash） */
 void app_audio_set_vol_live(ll_audio_slot_t slot, uint8_t vol);

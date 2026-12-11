@@ -34,12 +34,12 @@ static const char *TAG = "ui_display";
 #define SL_X       118                      /* LAB_X + LAB_W + 12 */
 #define SL_W       322                      /* 右端 440;开关右缘对齐此 */
 #define SL_H       10
-#define SL_HIT_PAD 8                        /* 轨道细:触摸命中区上下各外扩 8px（2026-12-11 补;此前注释写了外扩、代码漏了） */
+#define SL_HIT_PAD 8                        /* 轨道细:触摸命中区上下各外扩 8px（2026-12-11 显式设定;此前吃的是 LVGL 滑条默认外扩 LV_DPX(8)=7px,而注释写的是 8px） */
 #define SL1_Y      18                       /* 亮度滑条 18..27:命中区 10..35（2026-12-03 用户:原 y=10 贴屏顶难触,下移） */
 #define SL2_Y      52                       /* 夜间亮度滑条 52..61:命中区 44..69（与上行命中区留 8px 空档） */
 #define RL_Y       80                       /* 滚轮 80..148（2026-12-03 用户:时段行整体下移,离滑条远些） */
 #define RL_LINE_SP 2                        /* 行距（默认主题给 6,过高） */
-#define RL_H       68                       /* ≈2.2 行(29+2):选中行完整,上下邻行各露 ~14px */
+#define RL_H       68                       /* ≈2.2 行(29+2):选中行完整,上下邻行各露 ~18px */
 #define RL_W       60                       /* "22时" 24px ≈50 + 内边距 8 */
 #define RL1_X      SL_X
 #define TO_X       (RL1_X + RL_W + 8)

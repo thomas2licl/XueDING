@@ -43,7 +43,7 @@ static const char *TAG = "ui_sound";
 static lv_obj_t *s_sl[2];                      /* 下标 = ll_audio_slot_t */
 static lv_obj_t *s_val[2];
 static uint32_t s_preview_ms[2] = { 0, 0 };
-static uint8_t s_saved[2] = { 0, 0 };           /* 已落盘的值:松手时和它比,只点没拖不写 flash */
+static uint8_t s_saved[2] = { 0, 0 };           /* 已提交保存的值（交给 storage_task 即算）:松手时和它比,只点没拖不写 flash */
 static bool s_syncing = false;                 /* on_show 写控件值时屏蔽事件回调 */
 
 /* 拖动试听 / 松手落盘 */
@@ -64,8 +64,7 @@ static void slider_cb(lv_event_t *e)
         break;
     case LV_EVENT_RELEASED:
         if (v != s_saved[slot]) {               /* 只点没拖（值没变）不写 flash */
-            app_audio_set_vol(slot, v);
-            s_saved[slot] = v;
+            if (app_audio_set_vol(slot, v) == ESP_OK) s_saved[slot] = v;   /* 没交出去就不记,下次松手会再存 */
             ESP_LOGI(TAG, "%s volume -> %u", slot == LL_AUDIO_ALARM ? "alarm" : "sys", (unsigned)v);
         }
         break;

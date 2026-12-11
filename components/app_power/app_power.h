@@ -10,8 +10,8 @@ extern "C" {
 #endif
 
 /* app_power — 电源管理服务（S1.6 实体化：电量采集与事件;U12a.2 起含亮度/夜间模式）
- * 5s 周期采集 VBAT/充电态 → 百分比查表 → LL_EV_BATTERY_STATE 上总线 +
- * 串口日志。KEY1 长按 2s 软件关机;KEY1 短按（<800ms）立即进入夜间模式（2026-12-08 用户定,见下）。
+ * 每秒采集 VBAT/USB 在线态 → 百分比查表 → LL_EV_BATTERY_STATE 上总线 +
+ * 串口日志（原设计的 5s 分频从未生效,2026-12-11 按实际行为定稿为 1s,见 .c 文件头）。KEY1 长按 2s 软件关机;KEY1 短按（<800ms）立即进入夜间模式（2026-12-08 用户定,见下）。
  * 夜间模式（U12a.2,需求 §7 V1.1;V1.4 落地夜间页）两种进入方式:
  *  - 自动:开关启用且处于时段内、无操作 30s → 进入（应用夜间亮度;空闲计时从开机起算,开机也先正常页面）;
  *    触摸（app_power_notify_activity）或时段外或关开关 → 退出;再次无操作 30s 重新进入。
@@ -41,7 +41,7 @@ typedef struct {
 } ll_display_cfg_t;
 
 esp_err_t app_power_init(void);
-void app_power_tick(void);       /* 1s tick（slow_tick 调度;电压 5s 分频,夜间判断 1s） */
+void app_power_tick(void);       /* 1s tick（slow_tick 调度:夜间判断与电压采集都是每秒） */
 
 /* ---- 显示/夜间（U12a.2;显示面板与语音调用）---- */
 const ll_display_cfg_t *app_power_display_cfg(void);
@@ -52,7 +52,7 @@ bool app_power_is_night(void);
  * 小夜灯亮着时不退（夜间冻结）,只刷新活动时间 */
 void app_power_notify_activity(void);
 
-/* 松手:写入配置并落 NVS——异步写、界面任务不等待;与已落盘的值相同就不写（只点没拖不产生 flash 写）;
+/* 松手:写入配置并落 NVS——异步写、界面任务不等待;与上次已提交落盘的值相同就不写（只点没拖不产生 flash 写）;
  * 预览值再保持 2s,之后按当前模式恢复到对应档的亮度
  * （两根滑条拖动都实时预览,不管当前是否处于该档——2026-12-03 用户定） */
 void app_power_set_brightness(uint8_t pct, bool night_slot);

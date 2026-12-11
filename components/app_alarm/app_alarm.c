@@ -28,7 +28,7 @@ static const char *TAG = "app_alarm";
  * （S2.3 链路验证用,已于 S2.4 验收后归零;UI 编辑闹钟待 S2.5+/需求细化）
  * 2026-12-02 实测:app_alarm_init 早于 slow_tick_task 创建,init 内等不到 app_clock 首次缓存
  * (now 恒为 NULL),当时该机制不可用;2026-12-07 起 app_clock_init 末尾先读一次 RTC 填缓存
- * 且先于 app_alarm_init 调用,init 内即可取到时间(仅 RTC 初始化失败等硬件异常时为 NULL),该机制可用。 */
+ * 且先于 app_alarm_init 调用,init 内即可取到时间(仅 RTC 初始化或首次读取失败等硬件异常时为 NULL),该机制可用。 */
 #define ALARM_TEST_MIN_AFTER    0
 
 typedef struct {

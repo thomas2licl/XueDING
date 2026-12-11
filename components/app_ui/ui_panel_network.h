@@ -10,7 +10,7 @@ extern "C" {
 
 /* 网络面板（设置页"网络"分类的右面板内容,U8 配网第二步）——当前热点/状态 + 扫描列表 +
  * 密码键盘二级页,数据/逻辑归 app_net。面板接口约定见 ui_page_settings.c 的 settings_cat_t。
- * 本头同时导出"五态文案/配色"和"热点名截断"两个小工具:主页 WiFi 卡与面板共用同一口径。 */
+ * 本头同时导出"六态文案/配色"和"热点名截断"两个小工具:主页 WiFi 卡与面板共用同一口径。 */
 
 lv_obj_t *ui_network_panel_create(lv_obj_t *parent, const char *name);
 void ui_network_panel_refresh(void);   /* 进面板/切回/二级页 pop 回来时:回主视图并同步 */
@@ -21,7 +21,7 @@ typedef struct {
     uint32_t color;        /* 文字色（ui_style 配色值） */
 } ui_net_status_t;
 
-/* 五态 → 文案/配色。时钟卡 WiFi 图标不走这里（仍是二值:NET_CONNECTED 才算有网） */
+/* 六态 → 文案/配色。时钟卡 WiFi 图标不走这里（仍是二值:NET_CONNECTED 才算有网） */
 void ui_net_status_get(app_net_state_t st, ui_net_status_t *out);
 
 /* 热点名按显示宽度截断:超过 max_px 的部分换成"…"（中英文混排按实际字形宽度,不按字数） */

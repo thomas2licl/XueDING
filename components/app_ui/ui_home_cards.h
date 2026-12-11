@@ -44,7 +44,7 @@ void home_cards_set_alarm_dirty(void);
 
 /* 网络状态钩子（U8 WiFi 已接入:app_ui 在 NET_STATE 回调/初值同步时调用;须持 LVGL 锁;蓝牙未接入,bt_ok 暂恒 false）
  * wifi_ok 口径 = app_net_is_connected()（NET_CONNECTED:拿到 IP 且对上时,互联网可用）,
- * 其余四态都算 false——时钟卡图标保持二值,五态明细看 WiFi 卡/设置网络面板。
+ * 其余五态都算 false——时钟卡图标保持二值,六态明细看 WiFi 卡/设置网络面板。
  * wifi_ok=false: WiFi 图标右下橙色小叹号;bt_ok=false: 蓝牙图标整体隐藏 */
 void home_cards_set_net(bool wifi_ok, bool bt_ok);
 

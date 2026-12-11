@@ -22,7 +22,7 @@ extern "C" {
  *
  * 实现取舍:不搬厂商 codec_board 组件（近 3000 行:多板型 cfg 解析/LCD/SD 卡;且其 codec_init.c
  *   无条件 include 旧 driver/i2c.h,IDF 5.5 已删该头文件,原样编译不过）,只照它的 init 流程
- *   写本板专用约 100 行。库 = espressif/esp_codec_dev 1.3.6（例程 08 锁定的版本）。
+ *   写本板专用百余行。库 = espressif/esp_codec_dev 1.3.6（例程 08 锁定的版本）。
  * I2S 通道这里只创建+初始化、不 enable:esp_codec_dev_open 先按采样率/声道 reconfig（IDF 要求
  *   通道处于 ready 态）再 enable,close 时 disable——每次播放一轮开关传输。DMA 缓冲 init 时按单声道分定 8×480B ≈ 3.8KB 内部 RAM,常驻不释放（空闲只是不跑传输）。 */
 

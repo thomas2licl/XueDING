@@ -16,7 +16,7 @@ extern "C" {
 typedef enum {
     /* 时间/网络 */
     LL_EV_TIME_SYNCED,        /* SNTP 对时完成 */
-    LL_EV_NET_STATE,          /* 网络状态变化（载荷 uint8_t = app_net_state_t,U8 起五态;原 bool） */
+    LL_EV_NET_STATE,          /* 网络状态变化（载荷 uint8_t = app_net_state_t,U8 起六态;原 bool） */
     LL_EV_WIFI_SCAN_DONE,     /* WiFi 扫描完成（载荷 uint16_t AP 数量,读结果用 app_net_scan_*） */
 
     /* 闹钟/提醒/倒计时 */

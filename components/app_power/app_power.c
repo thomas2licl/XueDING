@@ -1,11 +1,15 @@
 /* app_power — 电源管理服务（S1.6 实体化,S1.6.6 改版：电压沿检测）
- * 5s 周期：VBAT 采集 → 百分比查表 → 串口日志 + LL_EV_BATTERY_STATE 上总线。
+ * 每秒（slow_tick 调 app_power_tick）:VBAT 采集 → 百分比查表 → 串口日志 + LL_EV_BATTERY_STATE 上总线。
+ *   采集周期口径（2026-12-11 收工复核发现）:原设计是"5s 分频",但首测标志 first 从未清零,分频条件恒假,
+ *   从上线起实际就是每秒一次——板上插拔检测、阈值、抖动观察都是在这个节奏下做的,按实际行为定稿为 1s,
+ *   分频死代码已删（PROJECT_MEMORY #94）。
  * USB 在线检测（纯软件,零硬件,2026-11-14 用户方案,替代已弃用的 STAT 飞线）：
  *   插 USB 瞬间充电电流抬升端电压 +0.1V 级;拔出瞬间回落（满电最弱 ~0.03V）;
  *   正常放电缓变 ≤2mV/5s——按相邻采样差值的阶跃沿判定插拔。
  *   去抖采用"候选+一拍验证"：超阈值拍记为候选,下一拍出现 ≥15mV 反向回落
  *   则判负载瞬变假沿丢弃,否则确认（跳变只持续一拍,"连续两拍超阈"不成立）。
- * 低电保护：≤3.30V 串口告警、3s 后强制关机（USB 在线豁免;屏幕上的低电提示界面未做）;开机 1s 首检。
+ * 低电保护：≤3.30V 串口告警、3s 后强制关机（USB 在线豁免;屏幕上的低电提示界面未做）;开机后第一次 tick 即首检
+ *   （slow_tick 在界面起来后才创建,实测首测在开机约 7.5s 处）。
  * KEY1 长按 2s 软件关机（USB 供电时无效——USB 强制上电,硬件行为）。
  * KEY1 短按（<800ms）立即进入夜间模式（2026-12-08 用户定,替代原规划"短按=息屏"）：不看夜间开关与时段;
  *   手动进入的只有触摸能退（短按不退、时段/开关都不踢）;触摸退出后本次夜间时段内不再自动进入,出时段恢复;
@@ -34,8 +38,6 @@ static const char *TAG = "app_power";
  * flash 驱动 API（NVS/分区/文件系统,读也不行）,存储一律经 app_storage */
 static bsp_task_psram_mem_t s_key_mem;
 
-#define POWER_POLL_PERIOD_MS    5000    /* 采集周期 */
-#define POWER_BOOT_DELAY_MS     1000    /* 开机后首测延时（低电保护尽早介入） */
 #define KEY_SHUTDOWN_HOLD_MS    2000    /* KEY1 长按关机阈值 */
 #define KEY_NIGHTLIGHT_HOLD_MS  2000    /* BOOT 长按切小夜灯阈值 */
 #define KEY_POLL_MS             20      /* 按键轮询周期（2026-12-08:100→20,短按判定需要更细粒度） */
@@ -69,7 +71,7 @@ static uint32_t s_preview_ms = 0;
 static bool s_nightlight = false;       /* 小夜灯（U6）:默认关,重启不恢复 */
 static bool s_boot_key_disabled = false; /* BOOT 键开机读低 → 禁用夜灯键（接线异常保险） */
 
-static ll_display_cfg_t s_saved;         /* 最近一次交给 storage_task 落盘的配置:与之相同就不写（见 display_save） */
+static ll_display_cfg_t s_saved;         /* 最近一次已提交落盘的配置（入队成功即算）:与之相同就不写（见 display_save） */
 
 static uint32_t now_ms(void)
 {
@@ -100,7 +102,8 @@ static void display_load(void)
              s_cfg.night_start_h, s_cfg.night_end_h);
 }
 
-/* 落盘:与上次已落盘的值相同就不写——只点一下滑条没拖、开关拨回原位、滚轮停回原位,都不产生 flash 写。
+/* 落盘:与上次已提交落盘的值相同就不写——只点一下滑条没拖、滚轮停回原位,都不产生 flash 写
+ * （开关每拨一次值都变,拨去拨回是两次写,属正常）。
  * 异步写:界面任务只入队不等待,真正写的是 storage_task（2026-12-11 用户同意,对齐声音音量的做法;
  * 此前是同步等,写的几毫秒界面任务停在松手事件里） */
 static void display_save(void)
@@ -109,7 +112,7 @@ static void display_save(void)
     esp_err_t err = app_storage_nvs_set_blob_async(DISP_NS, DISP_KEY, &s_cfg, sizeof(s_cfg));
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "save display cfg failed: %s", esp_err_to_name(err));
-        return;                           /* 没入队成功:s_saved 不动,下次改动会再写 */
+        return;                           /* 没入队成功:s_saved 不动,下次任何一次保存都会再写 */
     }
     s_saved = s_cfg;                      /* 落盘结果由 storage_task 记日志 */
 }
@@ -152,7 +155,7 @@ static void night_enter_manual(void)
     night_set(true, true);
 }
 
-/* 1s:时段 + 空闲判定（在 app_power_tick 的 1s 段调用,电压采集仍 5s 分频）。
+/* 1s:时段 + 空闲判定（由 app_power_tick 每秒调用;电压采集同样是每秒）。
  * 手动进入的夜间模式:开关关/时段外都不踢,只有触摸（app_power_notify_activity）能退 */
 static void night_tick(void)
 {
@@ -284,21 +287,16 @@ static uint8_t vbat_to_percent(uint16_t mv, bool charging)
     return 5;   /* <3.45V:濒临关机（3.30V 由 power_task 强制关机保护） */
 }
 
-/* 1s tick（slow_tick 调度;原 5s 轮询在内部 5 分频,首测标志保留） */
+/* 1s tick（slow_tick 调度）:夜间判定与电压采集都是每秒一次（原"内部 5 分频"从未生效,见文件头） */
 void app_power_tick(void)
 {
-    night_tick();   /* 夜间模式判定走 1s 粒度（30s 空闲计时 + 预览超时）,不受下方 5s 分频影响 */
+    night_tick();   /* 夜间模式判定:30s 空闲计时 + 预览超时 */
 
-    /* 状态跨 tick 保持（原任务局部变量）;5s 分频+首测即测 */
-    static int div = 0;
-    static bool first = true;
+    /* 状态跨 tick 保持（原任务局部变量） */
     static bool usb_online = false;
     static uint16_t last_mv = 0;
     static int cand = 0;          /* 沿候选:+1 上沿 / -1 下沿 / 0 无 */
     static uint16_t cand_mv = 0;
-
-    if (!first && (++div % 5) != 0) return;   /* 5s 分频 */
-    div = 0;
 
     {
         uint16_t mv = 0;
@@ -350,7 +348,7 @@ void app_power_tick(void)
         st.charging = usb_online;
         st.percent = vbat_to_percent(mv, usb_online);
 
-        /* 串口日志（每周期一行,S1 验收口径） */
+        /* 串口日志（每秒一行,S1 验收口径） */
         ESP_LOGI(TAG, "vbat=%umV (~%u%%) %s",
                  (unsigned)st.vbat_mv, (unsigned)st.percent,
                  usb_online ? "USB" : "BATTERY");
@@ -459,7 +457,7 @@ esp_err_t app_power_init(void)
         s_boot_key_disabled = true;
         ESP_LOGW(TAG, "BOOT key (GPIO0) reads LOW at init - nightlight key disabled, check wiring");
     }
-    ESP_LOGI(TAG, "power service ready (slow_tick %dms + key task, boot key %s)", POWER_POLL_PERIOD_MS,
+    ESP_LOGI(TAG, "power service ready (slow_tick 1s + key task, boot key %s)",
              s_boot_key_disabled ? "disabled" : "ok");
     return ESP_OK;
 }

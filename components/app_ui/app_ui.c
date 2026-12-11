@@ -86,7 +86,7 @@ static bool s_batt_valid = false;
 /* 主页 v2（U3,2026-11-21）:三槽卡片系统（ui_home_cards）
  *   三等分槽,每槽独立上下滑循环切换摘要卡片(滑动切换 160ms),左右滑切页不受影响
  *   卡片=插件(create/refresh)——当前 5 张:时钟2(时间/日期/闹钟+状态行:电池/WiFi/蓝牙)、
- *   WiFi(U8:热点名/五态/信号/IP)、倒计时 为定稿样式;天气(占位)、提醒(占位)待接入
+ *   WiFi(U8:热点名/六态/信号/IP)、倒计时 为定稿样式;天气(占位)、提醒(占位)待接入
  * 主页不因夜间模式换版式:夜间是整屏盖住的独立覆盖层（U12,2026-12-07 落地,见文件头与 night_layer_*） */
 
 static lv_timer_t *v2_home_timer;
@@ -294,7 +294,7 @@ static void on_battery(void *arg, esp_event_base_t base, int32_t id, void *data)
     const ll_battery_state_t *st = (const ll_battery_state_t *)data;
     if (st == NULL) return;
 #if NT_BATT_BARS
-    s_batt_snap = *st;                   /* 夜间层电量快照先落盘:下面拿不到锁也不丢,下次显示即最新 */
+    s_batt_snap = *st;                   /* 夜间层电量快照先存下:下面拿不到锁也不丢,下次显示即最新 */
     s_batt_valid = true;
 #endif
     if (!bsp_lcd_lock(200)) return;
@@ -315,9 +315,9 @@ static void on_orientation(void *arg, esp_event_base_t base, int32_t id, void *d
     }
 }
 
-/* 网络状态（app_net 发,载荷 uint8_t = app_net_state_t,U8 起五态）→ 时钟卡状态行图标。
+/* 网络状态（app_net 发,载荷 uint8_t = app_net_state_t,U8 起六态）→ 时钟卡状态行图标。
  * 时钟卡逻辑不变仍是二值:"有网"口径 = NET_CONNECTED（拿到 IP 且对上时,互联网可用）,
- * 其余四态（连接中/找不到/无网络/密码错）都显示叹号;五态明细放 WiFi 卡（U8） */
+ * 其余五态（未配置/连接中/找不到/无网络/密码错）都显示叹号;六态明细放 WiFi 卡（U8） */
 static void on_net_state(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id);

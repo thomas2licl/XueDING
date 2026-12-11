@@ -138,13 +138,15 @@ void app_audio_set_vol_live(ll_audio_slot_t slot, uint8_t vol)
     cfg_set(slot, vol);         /* 只改内存值（单字节写,播放任务读到的非新即旧）,不落盘 */
 }
 
-void app_audio_set_vol(ll_audio_slot_t slot, uint8_t vol)
+esp_err_t app_audio_set_vol(ll_audio_slot_t slot, uint8_t vol)
 {
     cfg_set(slot, vol);
     /* 异步落盘:数据入队前被拷走,调用方（界面任务,栈在 PSRAM）既不碰 flash 也不等待;
-     * 落盘结果由 storage_task 记日志 */
+     * 落盘结果由 storage_task 记日志。返回值只表示"是否成功交给 storage_task",
+     * 调用方据此决定要不要更新自己记的"已保存值" */
     esp_err_t err = app_storage_nvs_set_blob_async(NVS_NS, NVS_KEY_VOL, &s_cfg, sizeof(s_cfg));
     if (err != ESP_OK) ESP_LOGW(TAG, "save vol failed: %s", esp_err_to_name(err));
+    return err;
 }
 
 /* ------------------------------------------------------------------ */
