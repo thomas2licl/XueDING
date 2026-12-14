@@ -75,7 +75,7 @@ static lv_obj_t *make_slider(lv_obj_t *parent, int32_t y, bool night_slot)
     lv_obj_t *sl = lv_slider_create(parent);
     lv_obj_set_size(sl, SL_W, SL_H);
     lv_obj_set_pos(sl, SL_X, y);
-    lv_obj_set_ext_click_area(sl, SL_HIT_PAD);       /* 命中区外扩（与声音页滑条同一做法） */
+    lv_obj_set_ext_click_area(sl, SL_HIT_PAD);       /* 命中区外扩（与声音面板滑条同一做法） */
     lv_slider_set_range(sl, BRIGHT_MIN, BRIGHT_MAX);
     /* 轨道用弱化灰:原用 UI_COL_PANEL 在深底上近纯黑,看不到满位在哪（2026-12-03 用户反馈） */
     lv_obj_set_style_bg_color(sl, lv_color_hex(UI_COL_WEAK), LV_PART_MAIN);

@@ -459,10 +459,18 @@ static void night_batt_refresh(void)
 
 static void night_layer_press_cb(lv_event_t *e)
 {
-    LV_UNUSED(e);
-    /* 退出夜间模式由 indev 级 touch_cb 在 PRESSED 即刻触发,此处拦住本次按压直到松手,
-     * 防止低频触摸芯片在层隐藏后仍派发 PRESSING/CLICKED 或穿透到底下页面;
-     * 挂在 s_night_layer 自身而不挂在 touch_cb,不影响其上响铃横幅"停止"按钮的点击 */
+    /* 退出夜间模式由 indev 级 touch_cb 在 PRESSED 即刻触发;本回调挂在 s_night_layer 自身,做两件事:
+     *  - PRESSED:lv_indev_wait_release() 拦住本次按压直到松手——此后不再派发 PRESSING/手势/长按,
+     *    层收起后也不会重新搜到底下页面,松手不发 RELEASED/CLICKED。属预防性加固（按 LVGL 源码推断,
+     *    未在真机观察到穿透）:本板触摸芯片报点间隔大于去抖窗,手指稍停再抬,后续报点可能落到刚露出的页面上。
+     *  - PRESS_LOST:wait_release 之后的松手以 PRESS_LOST 送达本层,而 indev 级 RELEASED 不再派发
+     *    （lv_indev.c indev_proc_release 的 wait_until_release 分支）——补记一次活动时间,
+     *    空闲计时才与其他触摸一致从"松手"起算,而不是从"按下"起算。
+     * 其上的响铃横幅"停止"按钮按下目标不是本层,不受影响 */
+    if (lv_event_get_code(e) == LV_EVENT_PRESS_LOST) {
+        app_power_notify_activity();       /* 此时夜间已在 PRESSED 退出,这里只刷新活动时间 */
+        return;
+    }
     lv_indev_t *indev = lv_indev_active();
     if (indev != NULL) lv_indev_wait_release(indev);
 }
@@ -533,6 +541,7 @@ static void night_layer_create(void)
      * 拖动归属标:层上横滑不走 indev 级手势翻页（同小夜灯白层的教训,#64） */
     ui_gesture_owner_mark(s_night_layer);
     lv_obj_add_event_cb(s_night_layer, night_layer_press_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_night_layer, night_layer_press_cb, LV_EVENT_PRESS_LOST, NULL);
 
     /* 时间大数字——160px 自定义等宽数字,三段定宽盒（见上）。
      * 注意:勿用 transform_scale 放大文本——变换对象走图层渲染路径

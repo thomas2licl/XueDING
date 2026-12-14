@@ -22,7 +22,7 @@
 #include "esp_heap_caps.h"
 #include "esp_sntp.h"
 #include "esp_system.h"
-#include "nvs.h"
+#include "nvs.h"               /* 仅用错误码 ESP_ERR_NVS_NOT_FOUND;NVS 读写一律经 app_storage */
 
 #include "app_net.h"
 #include "app_event.h"

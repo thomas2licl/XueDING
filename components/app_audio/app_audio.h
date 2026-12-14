@@ -30,7 +30,7 @@ esp_err_t app_audio_init(void);
  * 只入队立即返回,事件回调/界面回调里都能调;该档音量为 0 时不出声。 */
 esp_err_t app_audio_beep(ll_audio_slot_t slot, bool loop);
 
-/* 试听:同一档音量只响一声"嘀"——声音页拖滑条用（约 200ms 一次,连发是一声声不粘成一片） */
+/* 试听:同一档音量只响一声"嘀"——设置→声音面板拖滑条用（约 200ms 一次,连发是一声声不粘成一片） */
 esp_err_t app_audio_preview(ll_audio_slot_t slot);
 
 /* 停提示音:当前这一声"嘀"播完就收尾（≤100ms）,没有在响则无动作 */

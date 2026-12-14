@@ -52,7 +52,7 @@ static void slow_tick_task(void *arg)
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "LocalLife boot (S1 skeleton)");
+    ESP_LOGI(TAG, "LocalLife boot");
 
     /* app_storage 必须是 app 层第一个创建的任务:storage_task 用 4KB 静态内部
      * RAM 栈,app_storage_init() 阻塞等待 NVS 与 LittleFS 初始化完成才返回
@@ -92,5 +92,5 @@ void app_main(void)
 
     bsp_task_create_psram_stack(slow_tick_task, "slow_tick", 3 * 1024, NULL, 2, &s_slow_tick_mem);
 
-    ESP_LOGI(TAG, "LocalLife S1 skeleton running");
+    ESP_LOGI(TAG, "LocalLife running");
 }

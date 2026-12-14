@@ -219,7 +219,7 @@ void app_power_set_night_enabled(bool en)
 {
     s_cfg.night_en = en;
     display_save();
-    night_tick();                            /* 关掉立刻退出;开启按空闲计时 */
+    night_tick();                            /* 关掉立刻退出（手动进入的不踢）;开启按空闲计时 */
 }
 
 void app_power_set_night_window(uint8_t start_h, uint8_t end_h)

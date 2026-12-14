@@ -43,7 +43,7 @@ typedef struct {
 esp_err_t app_power_init(void);
 void app_power_tick(void);       /* 1s tick（slow_tick 调度:夜间判断与电压采集都是每秒） */
 
-/* ---- 显示/夜间（U12a.2;显示面板与语音调用）---- */
+/* ---- 显示/夜间（U12a.2;调用方:设置页显示面板、导航层 touch_cb 的活动上报、UI 查询夜间态）---- */
 const ll_display_cfg_t *app_power_display_cfg(void);
 bool app_power_is_night(void);
 
