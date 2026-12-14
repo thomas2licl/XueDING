@@ -3,7 +3,7 @@
  * 本版只做一件事:程序合成的"嘀嘀嘀 嘀嘀嘀"提示音,三个来处——
  *   闹钟触发（LL_EV_ALARM_FIRED）:闹钟音量档,循环响,直到停铃（LL_EV_ALARM_STOPPED）
  *   倒计时结束（LL_EV_TIMER_FIRED）:系统音量档,响一轮自动停
- *   声音页拖滑条（ui_page_sound 调 app_audio_preview）:对应档试听,一声"嘀"
+ *   设置→声音面板拖滑条（ui_panel_sound 调 app_audio_preview）:对应档试听,一声"嘀"
  * 白噪音库/播放列表/录音（LL_EV_PLAY_REQUEST 等）是后续阶段,这里不占位。
  *
  * 硬件链路与驱动在 bsp_codec;本组件只认 esp_codec_dev 的 open/write/set_out_vol/close。

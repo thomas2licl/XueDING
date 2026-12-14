@@ -1,13 +1,13 @@
 /* ui_page_settings — 设置页（U7,一级页;设计稿 09_settings.png + 2026-12-03 用户定稿）
  *
- * 结构:左侧"设置"标题 + 分类列表（显示/时间/闹钟/网络/语音）+ 右侧内容面板。
+ * 结构:左侧"设置"标题 + 分类列表（显示/时间/闹钟/网络/声音）+ 右侧内容面板。
  *  - 分类切换 = 面板显隐 + 160ms 滑动（与主页卡片切换同手感）,不走 push;
  *  - 无返回箭头:本页是一级页,横滑即回;标题在左列上方（2026-12-03 用户三轮反馈后定）;
  *  - 分类记住上次选中（文件级静态）,首次进页落在"显示"（2026-12-03 用户定;原为闹钟）;
  *  - 全屏编辑类（新建闹钟/WiFi 密码键盘页）由面板自行 push 二级页,pop 回本页 on_show 刷当前面板。
  * 分类=插件:实现 create(parent,name) 返回面板容器 + 可选 refresh(),在 k_cats 登记即可。
- * 已落地:显示（U12a,ui_panel_display）/闹钟（U7.2）/网络（U8 配网,ui_panel_network）;
- * 其余分类先占位,随功能阶段逐个替换:时间→设时页,语音→S4。 */
+ * 已落地:显示（U12a,ui_panel_display）/闹钟（U7.2）/网络（U8 配网,ui_panel_network）/声音（2026-12-14 由原一级声音页迁入并取代"语音"占位,ui_panel_sound）;
+ * 其余分类先占位,随功能阶段逐个替换:时间→设时页。 */
 
 #include <stdio.h>
 
@@ -18,6 +18,7 @@
 #include "ui_page_alarms.h"
 #include "ui_panel_display.h"
 #include "ui_panel_network.h"
+#include "ui_panel_sound.h"
 #include "ui_style.h"
 
 static const char *TAG = "ui_settings";
@@ -72,7 +73,7 @@ static const settings_cat_t k_cats[] = {
     { "时间", panel_placeholder,           NULL },
     { "闹钟", ui_alarms_panel_create,      ui_alarms_panel_refresh },
     { "网络", ui_network_panel_create,     ui_network_panel_refresh },
-    { "语音", panel_placeholder,           NULL },
+    { "声音", ui_sound_panel_create,       ui_sound_panel_refresh },
 };
 #define CAT_CNT (sizeof(k_cats) / sizeof(k_cats[0]))
 #define CAT_DEFAULT 0   /* 首次进页:显示（2026-12-03 用户定;原为闹钟） */

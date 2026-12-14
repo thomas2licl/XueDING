@@ -72,7 +72,7 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(app_power_init());
 
-    /* 功能服务层（仅 app_weather/app_reminder/app_scene/app_voice/app_album 仍为空壳,其余已实体化） */
+    /* 功能服务层（app_weather/app_reminder/app_scene/app_album 为空壳;app_voice 仅配置持久化,识别待 S4） */
     ESP_ERROR_CHECK(app_clock_init());
     ESP_ERROR_CHECK(app_alarm_init());
     ESP_ERROR_CHECK(app_reminder_init());

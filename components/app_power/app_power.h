@@ -16,7 +16,7 @@ extern "C" {
  *  - 自动:开关启用且处于时段内、无操作 30s → 进入（应用夜间亮度;空闲计时从开机起算,开机也先正常页面）;
  *    触摸（app_power_notify_activity）或时段外或关开关 → 退出;再次无操作 30s 重新进入。
  *  - 手动:电源键短按 → 立即进入,不看开关与时段;只有触摸能退（短按不退、时段/开关都不踢）;
- *    触摸退出后本次夜间时段内不再自动进入（出时段/改设置后恢复）。
+ *    触摸退出后重新计 30s（时段内且开关启用则照常自动进入;2026-12-14 去掉原本次时段静音规则）。
  *  短按与长按分界:按住满 2s 关机（不等松手）,800ms~2s 之间松手不动作;开机 3s 后才监听按键。
  * 进入/退出发 LL_EV_NIGHT_MODE（bool）:app_ui 订阅挂/收夜间覆盖层（U12,2026-12-07）;场景联动待 S6。
  * 显示配置存 NVS `ll/display`（经 app_storage,异步写、值没变不写）。IMU 震动退出待 app_motion 扩展。
@@ -47,8 +47,7 @@ void app_power_tick(void);       /* 1s tick（slow_tick 调度:夜间判断与�
 const ll_display_cfg_t *app_power_display_cfg(void);
 bool app_power_is_night(void);
 
-/* 任何用户触摸 → 夜间模式立即退出 + 重计 30s（nav 层 touch_cb 调,LVGL 上下文免锁）;
- * 手动（短按）进入的被触摸退出后,本次夜间时段内不再自动进入。
+/* 任何用户触摸 → 夜间模式（不论自动/手动）立即退出 + 重计 30s（nav 层 touch_cb 调,LVGL 上下文免锁）。
  * 小夜灯亮着时不退（夜间冻结）,只刷新活动时间 */
 void app_power_notify_activity(void);
 

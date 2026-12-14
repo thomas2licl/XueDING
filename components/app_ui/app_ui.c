@@ -28,7 +28,6 @@
 #include "ui_home_cards.h"
 #include "ui_page_hourglass.h"
 #include "ui_page_settings.h"
-#include "ui_page_sound.h"
 
 /* ============ 开机图（2026-11-19 素材已接入）============
  * 素材 2048×768 PNG → 640×172 RGB565 小端（转换脚本处理,见 boot_logo.c 注释）,
@@ -144,9 +143,8 @@ static void show_boot_logo(void)
 /* ------------------------------------------------------------------ */
 /* 夜间层 1s 刷新（lv_timer 回调跑在 LVGL 任务=锁内）                    */
 /* ------------------------------------------------------------------ */
-static void home_timer_cb(lv_timer_t *t)
+static void night_time_refresh(void)
 {
-    LV_UNUSED(t);
     const bsp_rtc_datetime_t *now = app_clock_get_time();
     if (now == NULL) {
         lv_label_set_text(s_hh_label, "--");
@@ -166,6 +164,12 @@ static void home_timer_cb(lv_timer_t *t)
             lv_label_set_text_fmt(s_mm_label, "%02u", now->minute);
         }
     }
+}
+
+static void home_timer_cb(lv_timer_t *t)
+{
+    LV_UNUSED(t);
+    night_time_refresh();
 }
 
 /* ------------------------------------------------------------------ */
@@ -453,10 +457,22 @@ static void night_batt_refresh(void)
 #endif /* NT_BATT_BARS */
 /* ================= 电量柱代码结束 ================= */
 
+static void night_layer_press_cb(lv_event_t *e)
+{
+    LV_UNUSED(e);
+    /* 退出夜间模式由 indev 级 touch_cb 在 PRESSED 即刻触发,此处拦住本次按压直到松手,
+     * 防止低频触摸芯片在层隐藏后仍派发 PRESSING/CLICKED 或穿透到底下页面;
+     * 挂在 s_night_layer 自身而不挂在 touch_cb,不影响其上响铃横幅"停止"按钮的点击 */
+    lv_indev_t *indev = lv_indev_active();
+    if (indev != NULL) lv_indev_wait_release(indev);
+}
+
 static void night_layer_show(void)
 {
     if (s_night_layer == NULL) return;
-    s_last_sec = 0xFF;                                   /* 下一次 tick 必刷,不吃 1s 内的旧值 */
+    s_last_sec = 0xFF;
+    s_v1_last_min = 0xFF;                                /* 复位分钟门控:避免同分钟不同小时卡住 1 分钟 */
+    night_time_refresh();                                /* 盖上瞬间就是当前时间,不再闪头 1 秒旧时间 */
     night_batt_refresh();                                /* 电量柱（NT_BATT_BARS=0 时是空函数）;启用时=盖上即最新电量 */
     lv_obj_clear_flag(s_night_layer, LV_OBJ_FLAG_HIDDEN);
     if (s_home_timer) lv_timer_resume(s_home_timer);     /* 显示时每秒刷新时间 */
@@ -513,9 +529,10 @@ static void night_layer_create(void)
     lv_obj_set_style_border_width(s_night_layer, 0, 0);
     lv_obj_set_style_radius(s_night_layer, 0, 0);
     lv_obj_clear_flag(s_night_layer, LV_OBJ_FLAG_SCROLLABLE);
-    /* 可点击+无回调:吃掉"退出夜间"的那一下触摸,底下页面不会被盲操作;
+    /* 可点击+按压回调 wait_release:吃掉"退出夜间"的那一下触摸,底下页面不会被盲操作;
      * 拖动归属标:层上横滑不走 indev 级手势翻页（同小夜灯白层的教训,#64） */
     ui_gesture_owner_mark(s_night_layer);
+    lv_obj_add_event_cb(s_night_layer, night_layer_press_cb, LV_EVENT_PRESSED, NULL);
 
     /* 时间大数字——160px 自定义等宽数字,三段定宽盒（见上）。
      * 注意:勿用 transform_scale 放大文本——变换对象走图层渲染路径
@@ -553,8 +570,8 @@ static void night_layer_create(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 一级页面表（UI 跟踪 §1 顺序;2026-12-03 两改:闹钟迁入设置页 U7 → 8 页;
- * 同日 U6 取消夜灯页（改 BOOT 键长按触发小夜灯）→ 7 页。占位页随 U8~U11 逐页替换） */
+/* 一级页面表（UI 跟踪 §1 顺序;2026-12-03 两改:闹钟迁入设置页 U7 → 8 页,
+ * 取消夜灯页 U6 → 7 页;2026-12-14 声音迁入设置→声音面板 → 6 页,将来做白噪音再加回。占位页随 U8~U11 逐页替换） */
 /* ------------------------------------------------------------------ */
 static lv_obj_t *ph_weather(void)  { return app_ui_nav_placeholder("天气",  LV_SYMBOL_GPS); }
 static lv_obj_t *ph_reminders(void){ return app_ui_nav_placeholder("提醒",   LV_SYMBOL_LIST); }
@@ -563,18 +580,17 @@ static lv_obj_t *ph_photos(void)   { return app_ui_nav_placeholder("相册",   L
 static const ui_page_def_t k_pages[UI_PAGE_COUNT] = {
     { .name = "主页",  .create = home_v2_create, .on_show = home_v2_on_show, .on_hide = home_v2_on_hide },
     { .name = "天气",  .create = ph_weather },
-    { .name = "沙漏",  .create = ui_hourglass_create, .on_show = ui_hourglass_on_show, .on_hide = ui_hourglass_on_hide },   /* 2026-12-03 闹钟迁入设置后升为第 3 页,UI_PAGE_IDX_HOURGLASS 同步 */
-    { .name = "声音",  .create = ui_sound_create, .on_show = ui_sound_on_show },   /* S3 第一版:两根音量滑条（2026-12-10）;正式声音页（白噪音+动画）另做 */
+    { .name = "沙漏",  .create = ui_hourglass_create, .on_show = ui_hourglass_on_show, .on_hide = ui_hourglass_on_hide },   /* 2026-12-03 闹钟迁入设置后升为第 3 页,UI_PAGE_IDX_HOURGLASS=2 不变 */
     { .name = "相册",  .create = ph_photos },
     { .name = "提醒",  .create = ph_reminders },
-    { .name = "设置",  .create = ui_settings_create, .on_show = ui_settings_on_show },   /* U7:闹钟面板在内,新建闹钟为二级页;夜灯页已取消（U6 按键触发） */
+    { .name = "设置",  .create = ui_settings_create, .on_show = ui_settings_on_show },   /* U7:显示/闹钟/网络/声音面板在内,新建闹钟与 WiFi 键盘为二级页 */
 };
 
 esp_err_t app_ui_init(void)
 {
     show_boot_logo();
     /* 开机一律先进正常页面,夜间模式开着也要 30s 无操作才进（2026-12-07 用户定,不从 app_power 抢先判定） */
-    app_ui_nav_init(k_pages, UI_PAGE_COUNT);   /* 建 7 页+页点+手势,瞬时进主页 */
+    app_ui_nav_init(k_pages, UI_PAGE_COUNT);   /* 建 6 页+页点+手势,瞬时进主页 */
     night_layer_create();                       /* 夜间模式整屏层:最先建,白层/横幅在其上 */
     nightlight_layer_create();                  /* 小夜灯白层:先于横幅建,横幅在其上 */
     banner_create_top();                        /* 响铃横幅挂 top layer + 常驻 1s 轮询 timer */

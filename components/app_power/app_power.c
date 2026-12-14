@@ -12,7 +12,8 @@
  *   （slow_tick 在界面起来后才创建,实测首测在开机约 7.5s 处）。
  * KEY1 长按 2s 软件关机（USB 供电时无效——USB 强制上电,硬件行为）。
  * KEY1 短按（<800ms）立即进入夜间模式（2026-12-08 用户定,替代原规划"短按=息屏"）：不看夜间开关与时段;
- *   手动进入的只有触摸能退（短按不退、时段/开关都不踢）;触摸退出后本次夜间时段内不再自动进入,出时段恢复;
+ *   手动进入的只有触摸能退（短按不退、时段/开关都不踢）;触摸退出后若处于夜间时段且开关启用,30s 无操作
+ *   照常自动进入（2026-12-14 用户定:去掉原 12-08 的本次时段静音规则）;
  *   800ms~2s 之间松手不动作;开机 3s 后才监听按键（规避开机那一下被当短按）。
  * 小夜灯（U6,2026-12-03 用户定:取消夜灯页,改为按键触发）：BOOT 键长按 2s 开/关,任意页面生效;
  * 灯亮=背光 PWM 极限（duty 0,非 100% 档）+ UI 整屏白层（吃掉触摸）;灯亮期间夜间模式冻结（计时不进不出、
@@ -64,7 +65,6 @@ static ll_display_cfg_t s_cfg = { .normal_pct = 100, .night_pct = 30, .night_en 
                                   .night_start_h = 22, .night_end_h = 7 };
 static bool s_night = false;
 static bool s_night_manual = false;      /* 当前夜间是电源键短按手动进的:只有触摸能退（2026-12-08） */
-static bool s_night_auto_mute = false;   /* 手动进→触摸退之后,本次夜间时段内不再自动进入（出时段/改设置清除） */
 static uint32_t s_last_activity_ms = 0;
 static bool s_preview = false;
 static uint32_t s_preview_ms = 0;
@@ -174,11 +174,10 @@ static void night_tick(void)
     const bsp_rtc_datetime_t *t = app_clock_get_time();
     if (t == NULL) return;
     const bool in_win = in_night_window(t->hour);
-    if (!in_win) s_night_auto_mute = false;  /* 离开夜间时段:恢复自动进入 */
 
     if (s_night) {
         if (!in_win) night_set(false, false);       /* 自动进入的:时段外强制退出 */
-    } else if (in_win && !s_night_auto_mute && !s_preview && (now - s_last_activity_ms) >= NIGHT_IDLE_ENTER_MS) {
+    } else if (in_win && !s_preview && (now - s_last_activity_ms) >= NIGHT_IDLE_ENTER_MS) {
         night_set(true, false);                     /* 时段内空闲 30s:自动进入 */
     }
 }
@@ -193,16 +192,7 @@ void app_power_notify_activity(void)
                                      * （与 night_tick 的冻结一致;白层吃掉触摸,但导航层仍会报到这里。
                                      * 2026-12-11 补:此前灯亮时摸一下会退出夜间,关灯回到正常亮度而不是夜间档） */
     if (!s_night) return;
-    if (s_night_manual) {
-        /* 手动进入的,触摸退了就是退了:本次夜间时段内不再自动进入（用户 2026-12-08 定）。
-         * 时段外手动进的无需置——本就不会自动进;标志在 night_tick 出时段时清除 */
-        const bsp_rtc_datetime_t *t = app_clock_get_time();
-        if (t != NULL && in_night_window(t->hour)) {
-            s_night_auto_mute = true;
-            ESP_LOGI(TAG, "manual night dismissed by touch: auto-enter muted until window ends");
-        }
-    }
-    night_set(false, false);           /* 夜间模式:触摸立即退出,重新计 30s */
+    night_set(false, false);       /* 夜间模式（不论自动/手动）:触摸立即退出,重新计 30s */
 }
 
 void app_power_set_brightness(uint8_t pct, bool night_slot)
@@ -229,7 +219,6 @@ void app_power_set_night_enabled(bool en)
 {
     s_cfg.night_en = en;
     display_save();
-    s_night_auto_mute = false;               /* 改设置=重新开始自动进入（防时段设成全天时静音永不解除） */
     night_tick();                            /* 关掉立刻退出;开启按空闲计时 */
 }
 
@@ -238,7 +227,6 @@ void app_power_set_night_window(uint8_t start_h, uint8_t end_h)
     s_cfg.night_start_h = start_h % 24;
     s_cfg.night_end_h = end_h % 24;
     display_save();
-    s_night_auto_mute = false;               /* 同上 */
     night_tick();
 }
 
