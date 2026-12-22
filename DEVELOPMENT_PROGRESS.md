@@ -57,9 +57,13 @@
 | espressif/esp_lcd_axs15231b | 1.0.1~1 |
 | espressif/esp_io_expander_tca9554 | 2.0.3 |
 | espressif/esp_lcd_touch | 1.2.1 |
-| joltwallet/littlefs | ^1.23.1（2026-12-03 加,storage 分区 /store 挂载,进度 §6.9 十四） |
-| espressif/esp_codec_dev | ==1.3.6（2026-12-10 加,S3 音频:codec 设备层库,例程 08 锁定的版本;进度 §6.9 十八） |
-| espressif/quickjs-ng | ^0.14.0（**2026-12-22 加,JS 引擎,已选定**:乐鑫官方 esp-iot-solution 维护的 QuickJS-NG 移植,MIT + Apache-2.0,要求 IDF ≥5.4,完整现代 JS;与 `makgordon/esp-mquickjs` 同批三步验证后用户拍板选它,落选的那个依赖与 managed 组件已删,过程与数据见进度 §6.9 十九） |
+| joltwallet/littlefs | 1.23.4（manifest 写 ^1.23.1;2026-12-03 加,storage 分区 /store 挂载,进度 §6.9 十四） |
+| espressif/esp_codec_dev | 1.3.6（manifest 写 ==1.3.6;2026-12-10 加,S3 音频:codec 设备层库,例程 08 锁定的版本;进度 §6.9 十八） |
+| espressif/quickjs-ng | 0.14.0（manifest 写 ^0.14.0;**2026-12-22 加,JS 引擎,已选定**:乐鑫官方 esp-iot-solution 维护的 QuickJS-NG 移植,MIT + Apache-2.0,要求 IDF ≥5.4,完整现代 JS;与 `makgordon/esp-mquickjs` 同批三步验证后用户拍板选它,落选的那个依赖与 managed 组件已删,过程与数据见进度 §6.9 十九） |
+| espressif/esp_io_expander | 1.2.1（间接依赖:tca9554 的基础库） |
+| espressif/cmake_utilities | 0.5.3（间接依赖:axs15231b 的构建工具库） |
+
+（表里前几行是 `idf_component.yml` 的直接依赖,后两行是它们带进来的间接依赖;版本号一律取 `dependencies.lock` 锁定的值,括号里注明 manifest 写的约束。2026-12-22 收工自查补齐。）
 
 **依赖管理策略（2026-11-10 起）：** `managed_components/` 全量入库（vendor 化，约 183MB、约 5000 个文件——已跟踪 4903 + 2026-12-10 新增的 `espressif__esp_codec_dev` 89 个 + 2026-12-22 新增的 JS 引擎 `espressif__quickjs-ng` 约 2.8MB;另:组件管理器用 git 源拉的包会带嵌套 `.git`,入库前必须删,PROJECT_MEMORY #100），
 clone 后**无需联网即可构建**；对 LVGL 的二次开发（改 demo、裁剪）直接改该目录，git 可追踪 diff。
@@ -141,8 +145,8 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 ├── main/
 │   ├── main.c                  # 只做启动装配：按序初始化各组件、建 slow_tick 任务（LVGL 移植层在 bsp_lcd,main.c 零 lv_ 调用）
 │   ├── CMakeLists.txt
-│   └── idf_component.yml       # 声明 lvgl/axs15231b/tca9554/littlefs/esp_codec_dev 依赖
-├── components/                 # 自研组件 22 个 + 厂商遗留 2 个（2026-12-08 按实况重画;2026-12-10 加 bsp_codec）
+│   └── idf_component.yml       # 声明 lvgl/axs15231b/tca9554/littlefs/esp_codec_dev/quickjs-ng（JS 引擎,2026-12-22）依赖
+├── components/                 # 自研组件 23 个 + 厂商遗留 2 个（2026-12-08 按实况重画;2026-12-10 加 bsp_codec;2026-12-22 加 app_js）
 │   ├── bsp_common/             # user_config.h（引脚定义,S1.1 自 main/ 移入）、bsp_task（PSRAM 栈 helper）、ll_lvgl_assert.h
 │   ├── bsp_lcd/                # 屏驱动 + LVGL 移植层（flush/软件旋转/触摸/背光 set_brightness）+ lv_mem_psram.c（LVGL 分配器走 PSRAM）
 │   ├── bsp_exio/               # TCA9554 IO 扩展器（LCD_RST/BL_EN/SYS_EN/TOUCH_INT/NS_MODE 功放使能）
@@ -161,7 +165,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 ├── bootloader_components/my_boot_hooks/   # bootloader 钩子（IO42 拉高实验版）,花屏实验留存,见 §9.3
 └── managed_components/         # 构建依赖 vendor 化全量入库（git 管理）
     ├── lvgl__lvgl/             # LVGL 9.5.0，含 demos/；二次开发改这里，diff 可追溯
-    ├── espressif__*/           # axs15231b / esp_lcd_touch / tca9554 等 5 个组件 + esp_codec_dev（2026-12-10 加,共 6 个）
+    ├── espressif__*/           # axs15231b / esp_lcd_touch / tca9554 等 5 个组件 + esp_codec_dev（2026-12-10 加）+ quickjs-ng（2026-12-22 加,JS 引擎）,共 7 个
     └── joltwallet__littlefs/   # LittleFS（2026-12-03 加,storage 分区 /store 用）
 ```
 
@@ -290,7 +294,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 - [x] 音频链路：ES8311+NS4150B 播放；esp_codec_dev 方案移植成本低；白噪音少量 EMBED / 批量走 SD 卡（见 §6.1②）——**播放链路 2026-12-10 已实装上板（§6.9 十八）**;白噪音资源未做
 - [x] 离线语音识别：ESP-SR（WakeNet+MultiNet5 Q8），需 ≥1.4.2、需 PSRAM ✅（见 §6.1③）
 - [x] 离线中文 TTS：乐鑫 esp-tts，中文流式合成、语速 0~9 档 ✅（见 §6.1④）
-- [ ] 和风天气 API：账号申请、区县级天气接口验证、离线缓存策略（**数据源调研 2026-12-17 完成**,各家额度/字段对比与本机直连实测见 `设计/天气数据源选型.md`;结论=主用和风不变,建议高德做运行兜底、Open-Meteo 做开发期先行,**备选取舍待拍板**;板上连通性/耗时未测）
+- [ ] 和风天气 API：账号申请、区县级天气接口验证、离线缓存策略（**数据源调研 2026-12-17 完成**,各家额度/字段对比与本机直连实测见 `设计/天气数据源选型.md`;结论=主用和风不变,建议高德做运行兜底、Open-Meteo 做开发期先行,**备选取舍待拍板**;板上连通性 / 耗时:**Open-Meteo 已于 2026-12-22 在板上经 JS 运行时实测——HTTPS 可达、一次 5~7 秒**（接口文档 §8）;和风 / 高德没有 key,仍未上板）
 - [ ] BLE 图片同步方案：手机端 App 依赖较重，评估第一阶段降级为 SD 卡导入的可行性
 - [x] 时间基准策略：**PCF85063 断电走时实测 ✓（S2.1,风险⑮消解）**;**SNTP 网络对时 ✓（2026-11-21,临时硬编码热点全链路通,编译时刻校时退居 RTC 无效/无网络时的兜底）;正式配网 ✓ 2026-12-04 U8 落地（NVS 单凭证/六态机/退避/密码错 3 次停/无网络 10 分钟重探）**
 
@@ -318,7 +322,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 - [ ] **XIP from PSRAM 验证**（前置的栈实验 ①②③ 已通过）：开 `CONFIG_SPIRAM_XIP_FROM_PSRAM` 后,PSRAM 栈任务能否安全调用 flash 驱动（文档称写 flash 期间不关缓存）;量 PSRAM 多占多少、开机变慢多少。依据与风险见 §6.8
 - [ ] **为语音腾内部 RAM**:五项做法与估算见 §6.9"三、下一步";**第①项关颜色格式已落地 ✅ 2026-12-01——稳态余量 110,443 字节/最大连续块 48KB,语音缺口（65~78KB）已补平,验收记录 §6.9 四**;**第④项任务栈搬 PSRAM 已落地 ✅——第一步 2026-12-02 slow_tick/motion/pwr_key 共 8KB（§6.9 九）;第二步 2026-12-03 LVGL 主任务 8KB 钉核搬入,堆布局实测最大连续块 48K→94.5K,before-init 129,811（§6.9 十一）;LittleFS 落地后 128,107（§6.9 十四）;LVGL 对象池迁 PSRAM 后 189,111（2026-12-04,§6.9 十五）;U12 夜间层加入后 188,943（2026-12-07,−168B）;声音第一版加入后 187,639（2026-12-10,−1.3KB）;收工自查修正后 187,751（2026-12-11,干净构建）;swdraw 8KB 暂缓（vendor 补丁风险,激活条件=语音实测差这 8K,PROJECT_MEMORY #53）;主题收官**;②③视语音引入时实测占用再决定是否继续;每项改完上板对比余量、刷新和显示
 - [x] **统一 Flash 任务后续（改道部分）**：`storage_task` 第一阶段已建并上板验收（§6.9 五）;`app_alarm` 等 app 层 NVS 读写已于 2026-12-02 全部改道该任务并上板验证（§6.9 六）
-- [x] **统一 Flash 任务后续——LittleFS 已落地 ✅ 2026-12-03**（storage 分区 3M @0xC10000,`/store` 挂载,write/read/delete/size 全经 storage_task,单次 ≤512KB,上板 ALL PASS,内存代价 ~1.7KB,§6.9 十四）;~~可选零风险合并层"同值跳过 + 同键合并"~~ **合并层暂缓（2026-12-02 复议,见 §6.9 六末）：三动机已灭（2026-12-10 起已有 4 个键:alarms/display/wifi_cred/audio;2026-12-14 起再加 `voice` 共 5 个,仍是人工级写,暂缓结论不变）,触发条件=真实高频写入出现时再补（内部逻辑,调用方零配合）**
+- [x] **统一 Flash 任务后续——LittleFS 已落地 ✅ 2026-12-03**（storage 分区 3M @0xC10000,`/store` 挂载,write/read/delete/size 全经 storage_task,单次 ≤512KB,上板 ALL PASS,内存代价 ~1.7KB,§6.9 十四）;~~可选零风险合并层"同值跳过 + 同键合并"~~ **合并层暂缓（2026-12-02 复议,见 §6.9 六末）：三动机已灭（2026-12-10 起已有 4 个键:alarms/display/wifi_cred/audio;2026-12-14 起再加 `voice` 共 5 个,仍是人工级写,暂缓结论不变;2026-12-22 起 JS 脚本的 `store.set` 可往另一个命名空间 `js` 异步写——键由脚本自定、写多频取决于脚本,"高频写入"这个触发条件从此有了实体入口,出现时要把 `js` 一并纳入评估）,触发条件=真实高频写入出现时再补（内部逻辑,调用方零配合）**
 
 ### 6.7 旋转振荡 bug 档案（2026-11-14,记录在案暂不修;2026-11-18 已随诊断页/ROT 按钮退役移除,bug 不复存在）
 
@@ -356,7 +360,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 **已试败的方案（防重蹈）**：
 - GPIO8（TCA9554 INT）门控读：TCA9554 INT 为**保持型**（触发后拉低,须读其输入寄存器才复位）——不读 TCA9554 则触摸期间 GPIO8 持续低,门控退化为全量读;且 INT 与报文窗口并不同源,未省 I2C 反而复杂化。若 S2 重启该方案,须先实测 GPIO8 在按下/按住/抬起三阶段的电平波形（TCA9554 输入寄存器读取会改变 INT 行为,需一并实测）
 
-**遗留现象与归因（S2 验收）**：10Hz 快速点击下坐标 label 更新仍有迟滞感——归因**显示管线帧预算**（label 每次更新=全帧前缀刷 20~27ms+LVGL 刷新周期 33ms≈60ms/次,与 100ms 点击间隔无余量）,非触摸数据层问题（串口 tap 日志证实拖动坐标流连续健康）。根治手段即 §6.3 局部刷新复活（小控件刷新可降至几 ms）。诊断页 label 仅挂"按下瞬间"事件,拖动不跟随属设计行为。
+**遗留现象与归因（S2 验收）**：10Hz 快速点击下坐标 label 更新仍有迟滞感——归因**显示管线帧预算**（label 每次更新=全帧前缀刷 20~27ms+LVGL 刷新周期 33ms≈60ms/次,与 100ms 点击间隔无余量）,非触摸数据层问题（串口 tap 日志证实拖动坐标流连续健康）。根治手段即 §6.3 局部刷新复活（小控件刷新可降至几 ms）。诊断页 label 当时只挂"按下瞬间"事件,拖动不跟随属当时的设计行为。（这段是 S1.7 验收时的归因:诊断页与 ROT 按钮已于 2026-11-18 退役,页面上已没有这个 label;"前缀刷 20~27ms"也是当时的口径,现为全量 10 块约 38~40ms。）
 
 ### 6.3 局部刷新（脏区直刷）技术档案（S1.7 定稿,S2 再研究）
 
@@ -385,7 +389,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 
 | # | 方案 | 现状 | 若成立的收益 |
 |---|------|------|--------------|
-| 1 | **RASET + 0x2C 窗口写**（0x2C=标准 RAMWR,重置写指针到窗口起点） | 已实现已编译**未烧录**（当时叫停盲试;0x3C+RASET 组合已实测失败,0x2C 版未验死）。**2026-12-03 六轮裸屏实验 v1~v6 悬而未决**:tx 全部成功但 QSPI 下无读回判据、视觉判据被实验引发的显示异常污染,S1.7"RASET 无效"旧结论置信度随之下降;重启前置条件=逻辑分析仪抓总线/厂商参考时序/DSPI 形态（§6.9 十二,PROJECT_MEMORY #55/#56） | 真局部刷新复活,动画帧传输量大降 |
+| 1 | **RASET + 0x2C 窗口写**（0x2C=标准 RAMWR,重置写指针到窗口起点） | **现状（2026-12-22 核代码）:实验代码已回退,当前驱动里没有窗口写实现**——只剩原厂逻辑（QSPI 分支不发 RASET;y==0 发 0x2C、y>0 发 0x3C 的顺序流）加一段 LocalLife 注释。S1.7 时实现并编译过 0x2C 版,当时叫停盲试、**没烧录**（0x3C+RASET 组合已实测失败,0x2C 版未验死）。**2026-12-03 六轮裸屏实验 v1~v6 悬而未决**:tx 全部成功但 QSPI 下无读回判据、视觉判据被实验引发的显示异常污染,S1.7"RASET 无效"旧结论置信度随之下降;重启前置条件=逻辑分析仪抓总线/厂商参考时序/DSPI 形态（§6.9 十二,PROJECT_MEMORY #55/#56） | 真局部刷新复活,动画帧传输量大降 |
 | 2 | **MADCTL 硬件旋转**（`esp_lcd_panel_swap_xy/mirror`） | 未实验;驱动 init 的 MADCTL=0x00 已生效（颜色正确可证）,加 MV/MX bit 大概率生效 | LVGL 直接逻辑横屏渲染,零软件旋转,flush 只剩 DMA |
 | — | 实验纪律 | — | 均改 managed_components 驱动,代码须标注"LocalLife 实验"注释,失败即回退（git 可追溯） |
 
@@ -437,7 +441,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 - "一般来说，片外 RAM 不会用作任务堆栈存储器。xTaskCreate 及类似函数始终会为堆栈和任务 TCB 分配片上储存器。可以使用 CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM 选项将任务堆栈放入片外存储器。这时，必须使用 xTaskCreateStatic 指定从片外存储器分配的任务堆栈缓冲区"
 - S3 另注："DMA 事务描述符不能放在 PSRAM 中""DMA 访问片外 RAM 的带宽非常有限"
 
-**本工程现状**：sdkconfig 里 `CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y` 已默认开启（旧名 `SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY`,已改名）,但现有任务栈全部在内部 RAM,代码中没有 `xTaskCreateStatic`（**2026-12-02 起:slow_tick/motion/pwr_key 栈已搬 PSRAM,经 `bsp_common/bsp_task` helper 的 `xTaskCreateStatic`,见 §6.9 九**）。PSRAM 目前放 LVGL 渲染缓冲、DMA 中转缓冲（发送时 SPI 驱动仍在内部 RAM 中转 22.5KB,见 §6.9）与上述三个任务栈（后来:2026-12-03 加 LVGL 主任务 8KB、2026-12-10 加 audio 任务 6KB,都走钉核变体;2026-12-04 起 LVGL 对象堆也整体在 PSRAM,见 §6.9 十五）。
+**本工程现状（2026-12-22 收工自查改写;原句"现有任务栈全部在内部 RAM,代码中没有 `xTaskCreateStatic`"是 2026-11-27 的实况）**：sdkconfig 里 `CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y` 已默认开启（旧名 `SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY`,已改名）。**栈在 PSRAM 的任务现有 6 个、合计 38KB,都经 `bsp_common/bsp_task` helper 的 `xTaskCreateStatic`**:slow_tick 3KB / motion 3KB / pwr_key 2KB（2026-12-02,不钉核,见 §6.9 九）、LVGL 主任务 8KB（2026-12-03,钉核 core 0）、audio 6KB（2026-12-10,钉核 core 1）、js 16KB（2026-12-22,不钉核）;`storage_task` 是 `xTaskCreateStaticPinnedToCore` + 内部静态栈（它自己要碰 flash,栈不能在 PSRAM）。PSRAM 另放 LVGL 渲染缓冲、DMA 中转缓冲（发送时 SPI 驱动仍在内部 RAM 中转 22.5KB,见 §6.9）、LVGL 对象堆（2026-12-04 起,见 §6.9 十五）和 JS 引擎堆（2026-12-22 起）。
 
 **实测记录（2026-11-27,本板 COM9;测试代码已撤出固件,源码存档 `tools/experiments/psram_stack_test.c`,不参与编译）**
 
@@ -685,7 +689,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - 上板验证（COM9,临时自测,量完即撤）:`ALARM_TEST_MIN_AFTER` 机制已失效（见 PROJECT_MEMORY #46）,改用 init 内自测——空表时跑 `add`→`update`（同步写）,每次启动再提交一次与 `fire()` 同路径的异步写。复位后判据全中:`ST: async submitted ... before=1`（证明上一轮同步写已落盘、load 读回正确）、`app_storage: async nvs write done: ll/alarms (32 B)`（异步写真实落盘）、`alarm engine ready (1 enabled)`,无 `save alarms failed`、无 Guru/assert/重启。
 - 撤除与还原:删掉自测块、重建（bin 回到 `0x2cdd80`,与第一阶段 `0x2cd990` 相差 1,008B,即改道 + 日志字符串本身）、重烧 COM9;复位启动日志零 `ST:` 行,`storage_task ready` + `alarm engine ready (1 enabled)` 正常。板上固件与仓库代码一致。
 - 自测残留:NVS 里留有一条 **07:15 每日闹钟**,由用户在闹钟页删除——顺带完成真实 UI 的 `remove` 同步写验证。**已完成（2026-12-02）**:用户 UI 删除并复位,启动日志 `alarm engine ready (0 enabled)` 确认删除已落盘、读回为空;当日 NVS dump 亦证实 `ll/alarms` 现值为全零快照——真实 UI remove 同步写路径闭合,第二阶段全链收官。
-- 合并层讨论结论（本轮设计决策,未落代码）:数据按"丢失代价"分三类——丢了无所谓（播放进度/当前页）只放 RAM 永不落盘;丢了要重设（闹钟/设置/配网）落 NVS,手动操作才写;丢了会心疼（存档/累计计数）RAM 跑 + 事件触发落盘。**JS 侧不提供 localStorage 式自动落盘,只给显式保存接口**。按此分类"秒级写 flash"场景本就不该存在,故静默窗口/写回缓存这层不做;后续只做零风险的"同值跳过 + 同键合并"（均在 storage_task 内部,不动同步语义,不引入掉电窗口）,多 key 共享一次 commit 推后。**2026-12-02 复议后"同值跳过 + 同键合并"也暂缓（用户决策）**：①寿命动机不存在——单 key 日写几十次,24KB 分区约 250 次写才擦一轮、10 万次扇区寿命,余量以千万次计;②批量 commit 动机不存在——全工程仅 `ll/alarms` 一个 key（2026-12-10 起已有 4 个键:alarms/display/wifi_cred/audio;2026-12-14 起再加 `voice` 共 5 个,仍是人工级写,暂缓结论不变）,合并后往往只剩一条;③同步写实测 1ms 级,连点白等低于感知阈值。触发条件：某 key 日写入达千次级,或 JS 显式 save() 被高频调用;届时再补——该层属 storage_task 消费队列的内部逻辑、不改 API、调用方零配合,无返工成本。
+- 合并层讨论结论（本轮设计决策,未落代码）:数据按"丢失代价"分三类——丢了无所谓（播放进度/当前页）只放 RAM 永不落盘;丢了要重设（闹钟/设置/配网）落 NVS,手动操作才写;丢了会心疼（存档/累计计数）RAM 跑 + 事件触发落盘。**JS 侧不提供 localStorage 式自动落盘,只给显式保存接口**。按此分类"秒级写 flash"场景本就不该存在,故静默窗口/写回缓存这层不做;后续只做零风险的"同值跳过 + 同键合并"（均在 storage_task 内部,不动同步语义,不引入掉电窗口）,多 key 共享一次 commit 推后。**2026-12-02 复议后"同值跳过 + 同键合并"也暂缓（用户决策）**：①寿命动机不存在——单 key 日写几十次,24KB 分区约 250 次写才擦一轮、10 万次扇区寿命,余量以千万次计;②批量 commit 动机不存在——全工程仅 `ll/alarms` 一个 key（2026-12-10 起已有 4 个键:alarms/display/wifi_cred/audio;2026-12-14 起再加 `voice` 共 5 个,仍是人工级写,暂缓结论不变;2026-12-22 起 JS 脚本的 `store.set` 可往另一个命名空间 `js` 异步写——键由脚本自定、写多频取决于脚本,"高频写入"这个触发条件从此有了实体入口,出现时要把 `js` 一并纳入评估）,合并后往往只剩一条;③同步写实测 1ms 级,连点白等低于感知阈值。触发条件：某 key 日写入达千次级,或 JS 显式 save() 被高频调用;届时再补——该层属 storage_task 消费队列的内部逻辑、不改 API、调用方零配合,无返工成本。
 
 **七、NVS/Flash 数据地图实测建档（2026-12-02 午后,纯文档+工具,无固件改动）**：esptool 读出 24KB `nvs` 分区实物（0x9000,芯片进下载模式读取、读后硬复位）,逆向 NVS 条目格式（权威出处 `esp-idf/components/nvs_flash/src/nvs_types.hpp`,与多个已知键值互证）固化为复测工具 `tools/nvs_scan.py`。三方 registry 与分区地址落档 **PROJECT_MEMORY"存储 / NVS·Flash 数据地图"**。要点:①nvs 分区三方共用——我们 `ll/alarms` 32B（每次写 96B）;`esp_phy` 三键（`cal_data` 1904B 大头）;WiFi 闭源库 26 键;`misc` 命名空间无数据键;②发现 §6.9 五自测残留 `st_test`（257B 死条目约 11 条,等 GC 顺路回收,下次动代码顺手 erase）**〔2026-12-02 更正:初版脚本未解析条目状态位图,把 Erased 物理残骸误报为有效键;实测 4 条残骸状态位全为 `0b00`(Erased),该键在 §6.9 五自测结束时已 `erase_key` 逻辑删除,无需再清理,见下"八"〕**;③WiFi 驱动任务实测地址 `0x3fcd9854`（core0/prio 23/栈 3584B,内部 SRAM）;④架构 §7.2 已补指向。
 
@@ -871,11 +875,11 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - **可复用的设计要点**:①出声链路的**开关顺序是硬件决定的契约**,不是可以按直觉调整的实现细节——拿不准就做对比实验让耳朵定;②短提示音不必进固件资源表,程序合成几十行、改频率/节奏只动一个宏;③"会话"把上下电、音量同步、请求抢占收在一处,入口永远只是入队;④会话保持时间要匹配重开成本:重开半秒就保持 1s。
 - **遗留**:白噪音/音乐/动画（正式声音中心,稿 05,用户想放 JS 里做）;录音 ES7210 未接;固件资源表里的正式铃音。若将来嫌首声半秒延迟,可评估"功放与 codec 常开"（空闲电流估约 10mA 量级,器件手册口径,未实测）。
 
-**十九、JS 引擎选型实测（2026-12-22;探针代码在 `components/app_js/`,验证期临时件;选型已定 QuickJS-NG——用户当日拍板"听你的"）**
+**十九、JS 引擎选型实测与运行时落地（2026-12-22;探针源码已归档 `tools/experiments/app_js_spike.c`,`components/app_js/` 现为正式运行时;选型已定 QuickJS-NG——用户当日拍板"听你的"）**
 
 **目的**：回答"JS 引擎在这块板上吃不吃得消",给"天气 / 声音动画用 JS 做"定底座。两个候选同批对比——①MicroQuickJS（`makgordon/esp-mquickjs` 0.2.1,个人维护,ES5 严格子集,堆是创建时传入的一块固定缓冲）;②QuickJS-NG（`espressif/quickjs-ng` 0.14.0,乐鑫官方,完整现代 JS,默认分配器走 `malloc`）。
 
-**探针做法**（`app_js_spike.c`）：开机 15s 后起一个任务,堆在 PSRAM、栈在 PSRAM（64KB）,两个引擎共用同一份 ES5 测试脚本——编译执行、C 调 JS（带状态连调两次）、`JSON.parse` 一份 ~2.5KB 的仿 Open-Meteo 天气数据 ×20、整数 / 字符串 / 数组三个基准（答案与 C 里算的核对）、造 3000 个对象后连做两次 GC、释放后看堆回不回基线。QuickJS-NG 另验现代语法、自己注册的 C 函数、async / Promise 任务队列。抓日志 = 烧录后用 PowerShell `System.IO.Ports.SerialPort` 读 COM9 45~55s。
+**探针做法**（`app_js_spike.c`）：开机 15s 后起一个任务,堆在 PSRAM、栈在 PSRAM（64KB;第 3 步最小界面绑定时改成 16KB,归档件就是这个版本）,两个引擎共用同一份 ES5 测试脚本——编译执行、C 调 JS（带状态连调两次）、`JSON.parse` 一份 ~2.5KB 的仿 Open-Meteo 天气数据 ×20、整数 / 字符串 / 数组三个基准（答案与 C 里算的核对）、造 3000 个对象后连做两次 GC、释放后看堆回不回基线。QuickJS-NG 另验现代语法、自己注册的 C 函数、async / Promise 任务队列。抓日志 = 烧录后用 PowerShell `System.IO.Ports.SerialPort` 读 COM9 45~55s。
 
 **编译期占用**（对比 HEAD 基线 bin `0x2f3c00`:代码 843,960 / rodata 2,102,516 / DIRAM 191,663）:
 
@@ -924,7 +928,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 | 期间的 flush perf | avg 40 / max 56ms | avg 40 / max 57ms |
 | 任务栈（64KB → 16KB）最多用了 | — | ≤6.4KB |
 
-**第 3 步结论**：①第 2 步记的"C 调一次 JS 要 0.2~0.4ms"是单次测量的噪声,连测 1000 次是 2~5µs,可忽略;②一轮"改 10 个 label"的时间几乎全是 JS 拼字符串（约 1.3~1.7ms,数字转字符串偏慢）,入队本身每轮只多 0.1~0.2ms;③**别的任务改界面必须走"入队 → 显示任务按帧应用",不能让 JS 任务自己去拿 LVGL 锁**（PROJECT_MEMORY #102）;④16KB 任务栈够用。屏幕上那块深色面板和 10 行字就是这步探针画的,测完自动删。
+**第 3 步结论**：①第 2 步记的"C 调一次 JS 要 0.2~0.4ms"是单次测量的噪声,连测 1000 次是 2~5µs,可忽略;②一轮"改 10 个 label"的时间几乎全是 JS 拼字符串（约 1.3~1.7ms,数字转字符串偏慢）,入队本身每轮只多 0.1~0.2ms;③**别的任务改界面必须走"入队 → 显示任务按帧应用",不能让 JS 任务自己去拿 LVGL 锁**（PROJECT_MEMORY #102）;④16KB 任务栈够用。当时屏幕上那块深色面板和 10 行字就是这步探针画的,测完自动删（板上早已换成正式运行时固件,不再有这块面板）。
 
 **后续进度（2026-12-22 当天）**：
 - ✅ 探针换成正式运行时 `app_js`（用户"提交推送,接着做第 1 项"之后做）:一个 `js` 任务（优先级 1 / PSRAM 栈 16KB / 引擎堆在 PSRAM、上限 256KB）跑全部 JS,别的任务只经作业队列叫醒它;原生接口五组 `console` / `sys`（事件、定时器）/ `net`（异步取网页）/ `store`（NVS 命名空间 `js`）/ `ui`（入队 → LVGL 任务按帧应用）;脚本 `/store/js/main.js` 优先、否则内嵌 `scripts/main.js`。探针源码归档 `tools/experiments/app_js_spike.c`。
@@ -952,7 +956,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 | 板上脚本正常（165 B） | 改跑它;脚本在顶层抛异常只记日志（带 `main.js:4:11`）,界面 / 联网 / 对时都不受影响 |
 | 板上脚本自删 | 下次开机回到内嵌脚本（568 B） |
 
-**实测中改的三处**:①`net.fetch` 原来允许 4 个 HTTPS 同时在途——4×47KB 远超空闲量,而且 TLS 的内存是任务起来之后才申请的、调用的那一刻拦不住 → 加"HTTPS 同时最多 2 个"的硬限制,第 3 个抛异常（PROJECT_MEMORY #105）;②运行时找 `/store/js/main.js`,但全工程没人建过 `/store/js`——`fopen("w+b")` 不建父目录,这条加载路径原来谁也放不进脚本 → `app_storage` 新增 `app_storage_dir_create()`,运行时开机先建目录;板上脚本超限时补一条告警（PROJECT_MEMORY #106）;③取网页失败时日志里的 `internal free` 没采样（显示 0）→ 成功、失败两条路径都采。**另一个发现**:写文件是整块载荷先拷进内部 RAM,33KB 的脚本在两个 HTTPS 在途时写入失败（`ESP_ERR_NO_MEM`）;挪到没取网页时一次写入成功（从开始拼字符串到写完约 0.3 秒）。**换回默认脚本后的正式固件**:bin `0x3c7b90`（3,963,536 B,比上一版多 640B）,DIRAM 不变,分区余 53%;开机日志与上一版一致（568 B / 77,368 B,连上网后 `net state -> 2` 送到脚本,flush 40ms,零异常）。
+**实测中改的三处**:①`net.fetch` 原来允许 4 个 HTTPS 同时在途——4×47KB 远超空闲量,而且 TLS 的内存是任务起来之后才申请的、调用的那一刻拦不住 → 加"HTTPS 同时最多 2 个"的硬限制,第 3 个抛异常（PROJECT_MEMORY #105）;②运行时找 `/store/js/main.js`,但全工程没人建过 `/store/js`——`fopen("w+b")` 不建父目录,这条加载路径原来谁也放不进脚本 → `app_storage` 新增 `app_storage_dir_create()`,运行时开机先建目录;板上脚本超限时补一条告警（PROJECT_MEMORY #106）;③取网页失败时日志里的 `internal free` 没采样（显示 0）→ 成功、失败两条路径都采。**另一个发现**:写文件是整块载荷先拷进内部 RAM,33KB 的脚本在两个 HTTPS 在途时写入失败（`ESP_ERR_NO_MEM`）;挪到没取网页时一次写入成功（从开始拼字符串到写完约 0.3 秒）。**换回默认脚本后的正式固件**:bin `0x3c7b90`（3,963,792 B,比上一版 `0x3c7810` 多 896B;收工自查更正——原写成 3,963,536 B / 640B,是我把十六进制换算错了）,DIRAM 不变,分区余 53%;开机日志与上一版一致（568 B / 77,368 B,连上网后 `net state -> 2` 送到脚本,flush 40ms,零异常）。
 
 **追问:HTTPS 的内存能不能改到 PSRAM（2026-12-22 傍晚,用户问;只查了配置和 IDF 5.5.4 源码,没上板实测）**。结论 = **能,是一个配置开关**。
 - **现状**:`CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y`（IDF 默认）,mbedTLS 的所有分配都落内部 RAM（`components/mbedtls/port/esp_mem.c` 的 `esp_mbedtls_mem_calloc`）;`CONFIG_MBEDTLS_DYNAMIC_BUFFER` 没开,每个 TLS 会话固定占收 16KB + 发 4KB;`CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE=y`,握手后对端证书还留着约 4KB。所以"一个 HTTPS 占约 47KB 内部 RAM"的构成是:TLS 收发缓冲 20KB + 对端证书约 4KB + 握手过程的临时量约 8KB（这三块归 mbedTLS,共约 32KB）+ 任务栈 12KB + HTTP 客户端零碎约 3KB（后两块不归 mbedTLS）。
@@ -960,6 +964,11 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - **S3 的硬件加密支持缓冲在 PSRAM**（已核源码）:`components/soc/esp32s3/include/soc/soc_caps.h` 里 `SOC_PSRAM_DMA_CAPABLE=1`、`SOC_AES_SUPPORT_DMA`、`SOC_SHA_SUPPORT_DMA`;`port/aes/dma/esp_aes_dma_core.c` 和 `port/sha/core/sha.c` 对 PSRAM 缓冲有分块、对齐、cache 回写的处理,AES 那边的注释写"PSRAM 缓冲最坏仍有 4MB/s"。
 - **代价**:①安全——IDF 的 Kconfig 说明写"推荐内部";S3 若开了 flash 加密（PSRAM 随之加密）放 PSRAM 也安全,本工程没开（`CONFIG_SECURE_FLASH_ENC_ENABLED` 未设）→ TLS 的密钥落在 PSRAM。对天气这类公开数据无所谓;真正敏感的 WiFi 密码本来就在没加密的 NVS 里,不算新增暴露面。②速度——加解密走 PSRAM 会慢,相对一次 5~7 秒的网络耗时预计可忽略,待实测。③读写 flash 期间 PSRAM 整体不可访问:硬件加密引擎正从 PSRAM 取数时撞上写 flash（比如正在存设置）是否安全,只读源码确认不了,要靠实测。
 - **建议**:现在不急（天气脚本同时只要 1~2 个 HTTPS）,**语音阶段（S4）开始前做**——语音最吃内部 RAM,取一次网页能省约 30KB。做法 = 改一行 `sdkconfig.defaults`、全量重编、用上面的自测脚本重跑,量内部占用和耗时;好就保留并把 HTTPS 并发上限放宽,不好就改回去。已记入 §6.2 待办。
+
+**收工自查（2026-12-22 晚）**——用户说收工后,八路只读审计（进度文档三段 / PROJECT_MEMORY / 架构 / 需求 + 交互规范 / 接口契约 + 天气 + UI 跟踪 / 代码审查）逐章对照代码,翻出的问题全部改掉:
+- **代码（代码审查那一路找到的,临时冒烟脚本上板逐项验过,验完已还原默认脚本）**:①同一事件 `sys.on` 订两次,第二次悄悄顶掉第一次并漏两个句柄槽（总线按处理函数去重）→ 改成每个事件只能订一次,第二次抛异常（PROJECT_MEMORY #110）;②一次性定时器在回调里"清掉自己再重挂"会被当场杀死,脚本静默停摆 → 到期作业带代次、释放前认回调句柄（#111）;③Promise / async 里没接住的异常原来不记日志 → 装未处理拒绝跟踪,`JS_ExecutePendingJob` 返回 -1 也记（#112）;④`net.fetch` 的临时任务优先级 4 → 1（#108;复测握手那几帧 flush 最大值 44~45ms,只略好,按原则保留）;⑤取网页结果投回作业队列被丢会永久占槽 → 最多等 1 秒重投（#109）;⑥建 `js` 任务失败原来静默返回成功 → 记日志降级,init 失败时释放已分配的队列和表;⑦零碎:超长 URL 的报错文案、chunked 响应的截断标志、`ui.*` 吞掉"转数字"时的异常、启动定时器失败不回收槽位、三处死代码（没人投的作业类型、只加不读的计数器、存了不用的定时器句柄）;⑧`tools/serial_capture.ps1` 改成带状态的 UTF-8 解码。
+- **冒烟结果**（临时脚本,一次开机全过）:重复订阅被拒 `on(netState): already subscribed`;清自己再重挂的定时器连跑 5 次、直接重挂 4 次、周期定时器自清 3 次都正常;两条没接住的 Promise 错误都有 `unhandled promise rejection` 日志,正常链路照常;超长 URL 报 `url too long (max 239 bytes)`;`console.log` 截到正好 159 字节;两个 HTTPS 并发 5.7 / 6.9 秒、超时那条 10.0 秒;全程零异常,flush perf avg 40ms。
+- **文档（其余七路,合计约 50 处）**：①需求 / 交互规范 / 架构 11 处——电源键"开机 3 秒后才响应"按实况写成约 5 秒（任务上电约 2 秒才启动 + 保护期 3 秒）、导航"V1.0 定稿"实为 V0.9、小夜灯关系的指针、架构四层图 / 事件表 / tools 清单补 `app_js` 与它的动态订阅、"待定"补第 5 条;②PROJECT_MEMORY 8 处——#27 现状、#47 补 `js` 命名空间、#102 的 30ms / 33ms、背光约束补小夜灯例外、WiFi 静态 RX"4→2"应为 10→2（核 git 历史）、ISR 行补 JS 入队、SRAM 账本表补失真说明、`js` 行的空串删除;③接口契约 11 处——URL 约束、文字 47 字节截断、`ui.label` 队列满抛异常、闹钟 / 倒计时事件载荷给数字、"10 秒"是单次超时、`console.log` 159 字节、空串同步删除、显示任务归属、取网页任务优先级、重复订阅只能订一次、HTTPS 并发上限的来历;④进度文档 18 处——依赖表按 `dependencies.lock` 的版本并补两个间接依赖、组件数 23、`espressif__*` 7 个、§6.2 两条待办的真实状态、§6.3"窗口写已实现未烧录"的旧状态、§6.4 诊断页的现在时、§6.6 COM4 说明、§6.8"任务栈全在内部 RAM"的旧实况（现为 6 个任务 38KB 在 PSRAM）、§6.9 十九标题与两处叙事、§6.9 六末与 §6.2 合并层条目补 `js` 命名空间、`bin 0x3c7b90` 的十进制换算（我算错了 256 字节）、§7"计划外问题只报告不动手"的过期规矩、天气待办的"板上未测"。
 
 ---
 
@@ -985,11 +994,13 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 **并：声称"已记录/记入教训"前必须已写入文件——说了不等于记了。**
 
-**改文件前的确认范围（2026-11-23 立；2026-12-03 收窄）**
+**改文件前的确认范围（2026-11-23 立；2026-12-03 收窄；2026-12-11 再放宽）**
 
 - **方案经用户点头后（"可以/听你的/开始吧"），方案内的代码/文档/注释改动直接做**，改完在总结里列清单，不再逐文件报原文；收工自查发现的不符同样直接改、总结里列出。
-- **仍须先问**：①计划外发现的问题（不在当前任务范围的 bug/不符）——只报告不动手，用户说一并处理才做；②不可逆或影响硬件的操作：删文件、擦 flash、改 `partitions.csv`/`sdkconfig.defaults`、动屏配置寄存器的实验（PROJECT_MEMORY #57 铁律）；③提交推送：用户说"提交/推送/收工提交"时直接做（含 push），未提则不自动 commit。
-- 背景：2026-11-23 WiFi 内存档案对账时未经确认就夹带改动了 PROJECT_MEMORY，被用户叫停——被叫停的是"夹带计划外改动"，不是改文件本身；原"任何改动先报原文"一刀切在长任务里产生大量无效往返，2026-12-03 用户要求提高自动化，按此收窄。配套：`.claude/settings.local.json` 放行 Edit/Write 与构建烧录模板命令；Bash 规则为整条前缀匹配，少用 `cd … && …` 复合命令、用绝对路径。
+- **计划外发现的问题（不在当前任务范围的 bug / 不符）：2026-12-11 起同样直接处理**（用户当天明确"一切操作，不要再让我确认"，见 §8 12-11 行），改完在总结里单列"计划外改动"，让用户知道动过什么；只有下面这类破坏性操作仍先问。
+- **仍须先问**：不可逆或影响硬件的操作——删文件、擦 flash、改 `partitions.csv`/`sdkconfig.defaults`、动屏配置寄存器的实验（PROJECT_MEMORY #57 铁律）。
+- **提交 / 推送**：用户说"提交/推送/收工"时直接做（含 push），未提则不主动 commit。
+- 背景：2026-11-23 WiFi 内存档案对账时未经确认就夹带改动了 PROJECT_MEMORY，被用户叫停——被叫停的是"夹带计划外改动"，不是改文件本身；原"任何改动先报原文"一刀切在长任务里产生大量无效往返，2026-12-03 用户要求提高自动化，按此收窄；2026-12-11 用户再给全授权。配套：`.claude/settings.local.json` 放行 Edit/Write 与构建烧录模板命令；Bash 规则是逐段匹配——多步可以串联，别用变量 / heredoc / `cd … &&` 开头，git 用 `-C` 加绝对路径（PROJECT_MEMORY #95）。
 
 **听感类问题怎么定（2026-12-10 立,来自开头"啪"声）**
 
@@ -1011,9 +1022,10 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 | 日期 | 变更内容 |
 |------|----------|
-| 2026-12-22 | **调研:HTTPS 的内存能不能改到 PSRAM（纯文档,用户问"HTTPS 不能 PSRAM 吗"）**。核对本机 `sdkconfig` 与 IDF 5.5.4 源码:**能**,开关是 `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`（现为 IDF 默认的内部）,S3 的硬件 AES / SHA 驱动支持缓冲在 PSRAM;一个 HTTPS 的 47KB 内部 RAM 里约 32KB 归 mbedTLS。代价 = 安全口径（本工程没开 flash 加密）、加解密稍慢、flash 读写时 PSRAM 不可访问（待实测）。**结论:现在不做,语音阶段前试**（已记 §6.2 待办）。明细见 §6.9 十九末尾。同日收工自查的更正见本表后续行 |
+| 2026-12-22 | **收工自查：JS 运行时三个真 bug + 八路逐章审计翻出的约 50 处文档不符（用户说"今天先收工"）**。**代码（代码审查一路找到,临时脚本上板冒烟全过）**:①同一事件 `sys.on` 订两次会悄悄顶掉第一次并漏句柄槽 → 每个事件只能订一次（PROJECT_MEMORY #110）;②一次性定时器在回调里"清掉自己再重挂"会被当场杀死 → 到期作业带代次（#111）;③Promise / async 没接住的异常不记日志 → 装未处理拒绝跟踪（#112）;④取网页任务优先级 4 → 1（#108,按原则,对帧抖动改善有限）;⑤取网页结果投回队列被丢会永久占槽 → 最多等 1 秒重投（#109,#109 是收工前自查发现的）;⑥建任务失败静默返回成功 → 记日志降级;⑦超长 URL 文案、chunked 截断标志、`ui.*` 吞异常、定时器启动失败不回收、三处死代码;⑧抓日志工具改成带状态的 UTF-8 解码。**文档**:八路只读审计逐章对照代码——需求 / 交互规范 / 架构 11 处、PROJECT_MEMORY 8 处、接口契约 11 处、进度文档 18 处（依赖表版本、组件数、过期规矩、换算错的 bin 字节数等）;另把用户问的"HTTPS 能不能走 PSRAM"核实成文（上一行）。明细见 §6.9 十九"收工自查" |
+| 2026-12-22 | **调研:HTTPS 的内存能不能改到 PSRAM（纯文档,用户问"HTTPS 不能 PSRAM 吗"）**。核对本机 `sdkconfig` 与 IDF 5.5.4 源码:**能**,开关是 `CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`（现为 IDF 默认的内部）,S3 的硬件 AES / SHA 驱动支持缓冲在 PSRAM;一个 HTTPS 的 47KB 内部 RAM 里约 32KB 归 mbedTLS。代价 = 安全口径（本工程没开 flash 加密）、加解密稍慢、flash 读写时 PSRAM 不可访问（待实测）。**结论:现在不做,语音阶段前试**（已记 §6.2 待办）。明细见 §6.9 十九末尾 |
 | 2026-12-22 | **运行时有网实测 + 板上脚本加载实测（有代码,未提交时的状态以 git 为准）**：用户说"现在有网络了"。临时自测脚本（验完已换回默认脚本）把 `net.fetch` 逐项过了一遍:Open-Meteo 的 HTTPS 取回 419B JSON、一次 5~7 秒;404 / 域名不存在 / 连不上（10 秒超时）/ 大页面截断 / 明文 HTTP 都按接口文档的方式回报;JS 的 1 秒定时器全程没被取网页挡住;内部 RAM 一个 HTTPS 占约 47KB、两个同时剩 60~65KB、结束回 155KB 不漏;flush 仍 avg 40ms。**顺手补三处代码**:①`net.fetch` 加"HTTPS 同时最多 2 个"（四个槽位全开要约 190KB,不够;第 3 个抛异常,PROJECT_MEMORY #105）;②`app_storage` 新增 `app_storage_dir_create()`,运行时开机建 `/store/js`——原来这条"从 LittleFS 加载脚本"的路径因为没人建目录其实走不通;板上脚本超限加告警（#106）;③取网页失败时 `internal free` 没采样的日志修正。**板上脚本加载实测**:超限 33,002B → 告警退回内嵌;正常 165B → 改跑板上脚本;顶层抛异常只记日志、开机不受影响;脚本自删后回到内嵌。工具:新增 `tools/serial_capture.ps1`（抓日志不复位）;踩坑 esptool v5 没有 `chip-id`、复位用 `run`（#107）。接口文档升 V0.2;Open-Meteo 板上实测补进 `设计/天气数据源选型.md`。正式固件 bin `0x3c7b90`,53% free;板上现在就是这版（`App version c90d470-dirty`）。数据明细见 §6.9 十九 |
-| 2026-12-22 | **`app_js` 正式运行时第一版（替换探针;有代码,未提交时的状态以 git 为准）**：用户"提交推送,接着做第 1 项"。新增 `components/app_js/` 四个源文件——`app_js.c`（核心:`js` 任务优先级 1 / PSRAM 栈 16KB、引擎堆在 PSRAM 上限 256KB、作业队列、回调句柄表、`console.*` 与 `sys.on / setTimeout / setInterval / clearTimeout / heapUsed`、脚本加载与护栏）、`app_js_ui.c`（`ui.label / set_text / set_pos / del / show / hide`:只入队,LVGL 定时器每 33ms 在显示任务里应用）、`app_js_net.c`（`net.state / info / fetch`:异步 GET,临时任务内部栈 12KB,正文上限 8KB、10 秒超时）、`app_js_store.c`（`store.get / set / del`,NVS 命名空间 `js`）;内嵌默认脚本 `scripts/main.js`;探针 `git mv` 到 `tools/experiments/app_js_spike.c`;`main.c` 改调 `app_js_init()`。**上板**:临时自检脚本 `pass 8 fail 0`（存储、没网时 fetch、定时器、微任务、界面入队、事件）;换回默认脚本后开机 5.8s `ready: script embedded (568 B), engine heap 77,368 B`,`netState` 事件正常送到脚本,零异常。**占用**（对比加 JS 之前的 `0x2f3c00`）:bin `0x3c7810`,+867KB（QuickJS-NG 约 628KB + esp_http_client / TLS 约 240KB）,分区余 53%;DIRAM +3,776B;开机内部空闲 before-init 183,671 / after-start 155,535（各比 12-14 少约 4.1KB）;引擎堆空闲时约 77KB（PSRAM）。**踩坑** PROJECT_MEMORY #103（四个 API 名）、#104（回调里取消自己 → 当场释放正在执行的函数 → 重启;已改成延迟释放）。配套文档:接口契约 `设计/JS运行时与脚本接口.md` V0.1、架构升 V1.4（§3 / §5 / §7.2）、开发规范 §7 加 JS 边界。**未做**:`net.fetch` 有网时实测（热点没开）;接口文档 §7 待定项。当时板上是这版（`App version c90d470-dirty`）;**同日傍晚补测完、固件又更新了一版,见上面"有网实测"一行** |
+| 2026-12-22 | **`app_js` 正式运行时第一版（替换探针;有代码,未提交时的状态以 git 为准）**：用户"提交推送,接着做第 1 项"。新增 `components/app_js/` 四个源文件——`app_js.c`（核心:`js` 任务优先级 1 / PSRAM 栈 16KB、引擎堆在 PSRAM 上限 256KB、作业队列、回调句柄表、`console.*` 与 `sys.on / setTimeout / setInterval / clearTimeout / clearInterval / heapUsed`、脚本加载与护栏）、`app_js_ui.c`（`ui.label / set_text / set_pos / del / show / hide`:只入队,LVGL 定时器每 33ms 在显示任务里应用）、`app_js_net.c`（`net.state / info / fetch`:异步 GET,临时任务内部栈 12KB,正文上限 8KB、10 秒超时）、`app_js_store.c`（`store.get / set / del`,NVS 命名空间 `js`）;内嵌默认脚本 `scripts/main.js`;探针 `git mv` 到 `tools/experiments/app_js_spike.c`;`main.c` 改调 `app_js_init()`。**上板**:临时自检脚本 `pass 8 fail 0`（存储、没网时 fetch、定时器、微任务、界面入队、事件）;换回默认脚本后开机 5.8s `ready: script embedded (568 B), engine heap 77,368 B`,`netState` 事件正常送到脚本,零异常。**占用**（对比加 JS 之前的 `0x2f3c00`）:bin `0x3c7810`,+867KB（QuickJS-NG 约 628KB + esp_http_client / TLS 约 240KB）,分区余 53%;DIRAM +3,776B;开机内部空闲 before-init 183,671 / after-start 155,535（各比 12-14 少约 4.1KB）;引擎堆空闲时约 77KB（PSRAM）。**踩坑** PROJECT_MEMORY #103（四个 API 名）、#104（回调里取消自己 → 当场释放正在执行的函数 → 重启;已改成延迟释放）。配套文档:接口契约 `设计/JS运行时与脚本接口.md` V0.1、架构升 V1.4（§3 / §5 / §7.2）、开发规范 §7 加 JS 边界。**未做**:`net.fetch` 有网时实测（热点没开）;接口文档 §7 待定项。当时板上是这版（`App version c90d470-dirty`）;**同日傍晚补测完、固件又更新了一版,见上面"有网实测"一行** |
 | 2026-12-22 | **JS 引擎选型定稿 + 第 3 步最小界面绑定（有代码,未提交时的状态以 git 为准）**：用户"听你的"→ 选定 QuickJS-NG;删掉 `makgordon/esp-mquickjs` 的依赖与 managed 组件（`dependencies.lock` 同步,探针里的引擎开关一并去掉）。探针任务栈 64KB→16KB,加界面绑定:先做"JS 任务直接拿 LVGL 锁改控件"（建 10 个 label 329ms、每秒一轮 5.6~56.8ms、连续改到第 19 轮 200ms 锁超时,界面本身不受影响）,再改"JS 只入队、LVGL 定时器在显示任务里按帧应用"（建 3.9ms、每秒一轮 1.6~2.8ms、连续 100 轮全完成平均 1.84ms、应用 1,176 条丢 0、界面最终文字核对正确、flush 仍 avg 40ms）;C 调一次空 JS 函数连测 1000 次是 2~5µs（第 2 步记的 0.2~0.4ms 是单次测量的噪声）;16KB 栈实测最多用 6.4KB。**结论**:别的任务改界面必须走"入队 → 显示任务按帧应用"（PROJECT_MEMORY #102）;下一步见 §6.9 十九"待做"。**现在板上与构建目录里是这版探针固件**（bin `0x38d7b0`,`App version 7c1a31b-dirty`;开机 15s 后屏幕上会出现一块深色面板和 10 行字,约 8s 后自动消失）;架构文档头部加 12-22 补注、§3 组件树补 `app_js`（24→25 个,版本号不变）。**（这版探针固件同日稍后被正式运行时替换,现在板上是运行时固件,见上面"正式运行时第一版"一行）** |
 | 2026-12-22 | **JS 引擎验证第 1 步（编译期部分;有代码,未提交时的状态以 git 为准）**：用户说"做 JS 引擎验证"。新增 `components/app_js/`（探针 `app_js_spike.c` + CMakeLists 选引擎）,`main` 开机起探针任务（PSRAM 栈 64KB,15s 后跑一轮测试脚本）;`main/idf_component.yml` 临时加两个候选依赖并拉取（`dependencies.lock`、`managed_components/` 各新增两个组件;esp-mquickjs 带的嵌套 `.git` 已删）。**结果**:两版都编过、自研代码零告警;对比基线 bin `0x2f3c00`（代码 843,960 / rodata 2,102,516 / DIRAM 191,663）——MicroQuickJS 版 `0x313f30`（+131,888B:代码 +111,348、rodata +20,896;DIRAM +420）;QuickJS-NG 版 `0x38d030`（+627,760B:代码 +525,920、rodata +99,004;DIRAM +3,172）;分区余量 62% / 56%。**结论**:flash 与静态内部 RAM 都不是约束。新坑 PROJECT_MEMORY #99（后台构建 exit code 为 0 不代表成功）、#100（managed 组件带嵌套 .git）。板子当时没接。**同日稍后板子接上（COM9）,第 2 步上板实测完成**:两版探针固件各烧一次——MicroQuickJS 版用优先级 3 时死循环把 slow_tick 饿了约 3s、读 RTC 的 I2C 超时 abort 重启,降到优先级 1 后两版都稳且界面不受影响（flush 40ms 不变）;实测数据与结论"**两个都过线,建议选 QuickJS-NG（待拍板）**"见 §6.9 十九,新坑 #101（JS 任务优先级必须低于业务任务）。**现在板上与构建目录里都是 QuickJS-NG 版探针固件**（bin `0x38d030`,`App version 7c1a31b-dirty`,开机 15s 后跑一轮测量,只打日志）,不是 `a66dad7`（稍后第 3 步又换了新版探针,见上一行） |
 | 2026-12-22 | **JS 引擎候选核实（纯文档，无代码）**：查了组件注册页 `makgordon/esp-mquickjs` v0.2.1（JS spike 的首选候选）。**事实**：它是 Bellard MicroQuickJS 的 ESP-IDF 封装，MIT；只支持 ES5 严格子集（文档列出的扩展里没有 let / 箭头函数 / Promise / async，`Date` 只有 `Date.now()`）；堆是创建上下文时传入的一块固定缓冲（可整块放 PSRAM），官方称约 100KB ROM（ARM 平台数字）、10KB RAM 可跑；垃圾回收器会移动对象，C 侧须经 `JS_PushGCRef` / `JS_PopGCRef` 句柄持有 JS 值；支持 PC 预编译字节码嵌 ROM。**结论**：仍作 spike 首选，但脚本须按 ES5 子集写、绑定层须按句柄设计，记入 §6.2。JSON 支持未查，flash 增量与板上内存实测未做（**同日稍后:JSON 已核到支持,flash 增量已量,见上一行;板上内存实测仍待板子**）。**夜间模式触摸路径销账**：用户确认"电源键短按手动进 → 摸屏退 → 30s 后照常再自动进"已上板验证通过（12-14 起挂的待确认项，见下方 12-14 两行）。**环境更正**：曾把机器上的 COM5（`VID_303A&PID_1001`）误当成板子并改写 §2，用户指正那是别的设备、本板仍是 COM9，§2 已改回并加了提醒（PROJECT_MEMORY #98） |
@@ -1148,7 +1160,7 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 ### 6.6 USB-Serial-JTAG 查证档案（2026-11-14）
 
-**本板 USB（COM4）的本质**：ESP32-S3 内置 USB-Serial-JTAG 控制器（引脚 GPIO19=DM / GPIO20=DP，USB-C 直连无桥接芯片），**三合一共享一根线、同时在线互不干扰**：
+**本板 USB 的本质**（2026-11-14 那块板的口号是 COM4;现板 2026-11-25 起是 COM9,机制相同）：ESP32-S3 内置 USB-Serial-JTAG 控制器（引脚 GPIO19=DM / GPIO20=DP，USB-C 直连无桥接芯片），**三合一共享一根线、同时在线互不干扰**：
 
 ```
 USB-Serial-JTAG（→ 电脑虚拟 COM 口）

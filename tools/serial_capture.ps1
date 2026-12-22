@@ -7,7 +7,8 @@
 # 用法（Git Bash 里，在工程根目录）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\serial_capture.ps1 -Seconds 30 -Out build\cap.txt
 # 参数：-Port 串口号（默认 COM9，本板）；-Seconds 抓多少秒；-Out 输出文件（相对路径按当前目录算）。
-# 注意：日志按 UTF-8 解码、按 UTF-8 落盘，中文正常显示；读之前先核 App version 行（PROJECT_MEMORY #77）。
+# 注意：按字节读、用带状态的 UTF-8 解码器转字符（多字节汉字跨两次读也不会碎成乱码），
+#       按 UTF-8 落盘，中文正常显示；读之前先核 App version 行（PROJECT_MEMORY #77）。
 param(
     [string]$Port = "COM9",
     [int]$Seconds = 30,
@@ -17,17 +18,23 @@ param(
 $sp = New-Object System.IO.Ports.SerialPort $Port, 115200, ([System.IO.Ports.Parity]::None), 8, ([System.IO.Ports.StopBits]::One)
 $sp.DtrEnable = $false
 $sp.RtsEnable = $false
-$sp.Encoding = [System.Text.Encoding]::UTF8
+$sp.ReadTimeout = 200
+$dec = ([System.Text.Encoding]::UTF8).GetDecoder()
+$buf = New-Object byte[] 4096
+$chars = New-Object char[] 8192
 $sb = New-Object System.Text.StringBuilder
+$total = 0
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 try {
     $sp.Open()
     while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
         try {
-            $s = $sp.ReadExisting()
-            if ($s.Length -gt 0) { [void]$sb.Append($s) }
+            $n = $sp.Read($buf, 0, $buf.Length)
+            if ($n -gt 0) {
+                $k = $dec.GetChars($buf, 0, $n, $chars, 0)
+                if ($k -gt 0) { [void]$sb.Append($chars, 0, $k); $total += $k }
+            }
         } catch {}
-        Start-Sleep -Milliseconds 40
     }
 } finally {
     if ($sp.IsOpen) { $sp.Close() }
@@ -36,5 +43,5 @@ if ([System.IO.Path]::IsPathRooted($Out)) { $full = $Out } else { $full = Join-P
 $dir = Split-Path -Parent $full
 if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
 [System.IO.File]::WriteAllText($full, $sb.ToString(), (New-Object System.Text.UTF8Encoding $false))
-Write-Output ("captured {0} chars in {1} s -> {2}" -f $sb.Length, $Seconds, $Out)
+Write-Output ("captured {0} chars in {1} s -> {2}" -f $total, $Seconds, $Out)
 

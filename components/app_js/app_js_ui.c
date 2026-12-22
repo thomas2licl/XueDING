@@ -6,7 +6,8 @@
  *   ui.set_pos(id, x, y) → bool
  *   ui.del(id) → bool
  *   ui.show() / ui.hide()            显示 / 隐藏 JS 的整块容器（挂在 top layer,开机默认隐藏）
- * 入队即返回,不等界面;队列满了这次操作丢弃并返回 false。
+ * 入队即返回,不等界面;队列满了这次操作丢弃（ui.label 抛异常,其余返回 false）。
+ * 文字经 48 字节的队列字段传给显示任务,超过 47 字节截断。
  * 约束（V1）:只有 label、用默认字体（ASCII）;中文字体、更多控件、挂到哪个页面 = 待定,
  * 见 设计/JS运行时与脚本接口.md。 */
 
@@ -40,16 +41,17 @@ typedef struct {
     char text[UIQ_TEXT_BYTES];
 } ui_op_t;
 
+static const char *TAG = "app_js_ui";
+
 static ui_op_t *s_q;
 static volatile int s_head;          /* 消费者读（显示任务） */
 static volatile int s_tail;          /* 生产者写（js 任务） */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
-static uint32_t s_dropped;
 static lv_obj_t *s_root;
 static lv_obj_t *s_objs[UI_MAX_OBJS];   /* 只有显示任务改 */
 static uint8_t s_alloc[UI_MAX_OBJS];    /* 只有 js 任务改:句柄是否已分配出去 */
-static lv_timer_t *s_timer;
 
+/* 只在 js 任务里调（console / ui.* 的原生函数都在那儿）:满了丢这一条并告警 */
 static bool uiq_push(const ui_op_t *op)
 {
     int next;
@@ -58,14 +60,15 @@ static bool uiq_push(const ui_op_t *op)
     taskENTER_CRITICAL(&s_mux);
     next = (s_tail + 1) % UIQ_LEN;
     if (next == s_head) {
-        s_dropped++;
-        ok = false;
+        ok = false;   /* 满了:出了临界区再打日志 */
     } else {
         s_q[s_tail] = *op;
         s_tail = next;
         ok = true;
     }
     taskEXIT_CRITICAL(&s_mux);
+    if (!ok)
+        ESP_LOGW(TAG, "ui queue full, operation dropped");
     return ok;
 }
 
@@ -136,21 +139,22 @@ static JSValue ui_label(JSContext *ctx, JSValueConst this_val, int argc, JSValue
     int32_t x = 0, y = 0;
     const char *text = NULL;   /* 只有 JS_ToCStringLen2 的返回值才能交给 JS_FreeCString */
     JSValue v;
+    bool bad = false;
     int i;
 
     (void)this_val;
     if (argc >= 1 && JS_IsObject(argv[0])) {
         v = JS_GetPropertyStr(ctx, argv[0], "x");
-        JS_ToInt32(ctx, &x, v);
+        bad = (JS_ToInt32(ctx, &x, v) != 0);
         JS_FreeValue(ctx, v);
         v = JS_GetPropertyStr(ctx, argv[0], "y");
-        JS_ToInt32(ctx, &y, v);
+        bad = bad || (JS_ToInt32(ctx, &y, v) != 0);
         JS_FreeValue(ctx, v);
         v = JS_GetPropertyStr(ctx, argv[0], "text");
         text = JS_ToCStringLen2(ctx, NULL, v, 0);
         JS_FreeValue(ctx, v);
-        if (text == NULL)
-            return JS_EXCEPTION;
+        if (bad || text == NULL)
+            return JS_EXCEPTION;   /* 取属性 / 转数字时抛的异常原样交回脚本,别吞掉 */
     }
     for (i = 0; i < UI_MAX_OBJS; i++) {
         if (!s_alloc[i])
@@ -203,10 +207,9 @@ static JSValue ui_set_pos(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     int32_t id = -1, x = 0, y = 0;
 
     (void)this_val;
-    if (argc < 3 || JS_ToInt32(ctx, &id, argv[0]) != 0 || id < 0 || id >= UI_MAX_OBJS || !s_alloc[id])
-        return JS_ThrowTypeError(ctx, "ui.set_pos(id, x, y): bad id");
-    JS_ToInt32(ctx, &x, argv[1]);
-    JS_ToInt32(ctx, &y, argv[2]);
+    if (argc < 3 || JS_ToInt32(ctx, &id, argv[0]) != 0 || id < 0 || id >= UI_MAX_OBJS || !s_alloc[id] ||
+        JS_ToInt32(ctx, &x, argv[1]) != 0 || JS_ToInt32(ctx, &y, argv[2]) != 0)
+        return JS_ThrowTypeError(ctx, "ui.set_pos(id, x, y): bad arguments");
     memset(&op, 0, sizeof(op));
     op.kind = UIOP_SET_POS;
     op.id = (int16_t)id;
@@ -287,9 +290,10 @@ esp_err_t app_js_ui_start(void)
     /* 不可点、不可滚:显示出来时也不挡底下的界面收触摸 */
     lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(s_root, LV_OBJ_FLAG_HIDDEN);
-    s_timer = lv_timer_create(uiq_flush_cb, UIQ_FLUSH_MS, NULL);
+    if (lv_timer_create(uiq_flush_cb, UIQ_FLUSH_MS, NULL) == NULL) {
+        bsp_lcd_unlock();
+        return ESP_ERR_NO_MEM;   /* 没有这个定时器,队列永远没人应用 */
+    }
     bsp_lcd_unlock();
-    (void)s_timer;
-    (void)s_dropped;
     return ESP_OK;
 }

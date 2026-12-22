@@ -3,10 +3,11 @@
  *   net.state() → 0..5              网络状态（app_net_state_t:0 未配置 1 连接中 2 已连接 3 无网络
  *                                   4 找不到热点 5 密码错误）
  *   net.info() → {state, ssid, rssi, ip}
- *   net.fetch(url, cb) → bool       异步 HTTP(S) GET。没网直接返回 false、不发请求;
+ *   net.fetch(url, cb) → bool       异步 HTTP(S) GET。URL 须以 http:// 或 https:// 开头、不超过 239 字节。
+ *                                   没网直接返回 false、不发请求;
  *                                   发出去了返回 true,取完在 js 任务里调 cb(err, body):
  *                                   成功 err = null、body 是字符串;失败 err 是错误描述、body = null。
- *                                   正文最多 8KB（超出截断）、整次最多 10 秒;
+ *                                   正文最多 8KB（超出截断）;连接和每次读写各 10 秒超时（不是整次的截止时间）;
  *                                   同时在途最多 4 个,其中 HTTPS 最多 2 个（内部 RAM 所限）。
  *
  * 取网页在一个临时任务里做（内部 RAM 栈 12KB,TLS 握手要用;取完任务自删）,
@@ -38,8 +39,12 @@ static const char *TAG = "app_js_net";
 #define NET_FETCH_HTTPS_MAX    2
 #define NET_FETCH_MAX_BODY     (8 * 1024)
 #define NET_FETCH_TIMEOUT_MS   10000
+/* 优先级与 js 任务相同（同 PROJECT_MEMORY #101 的道理:脚本发起的重活不挡别人）。
+ * 它绝大部分时间阻塞在网络上,低优先级不影响取回速度。最初给了 4（比界面任务还高）;
+ * 降到 1 后握手那几帧的 flush 最大值只从 45~48ms 变成 44~45ms——这点抖动主要不是它造成的
+ * （原因没查实）,降优先级是按原则做,别指望它治卡顿（#108） */
 #define NET_FETCH_TASK_STACK   (12 * 1024)
-#define NET_FETCH_TASK_PRIO    4
+#define NET_FETCH_TASK_PRIO    1
 #define NET_URL_MAX            240
 
 typedef struct {
@@ -90,6 +95,10 @@ static void fetch_worker(void *arg)
             if (r < 0)
                 f->err = ESP_FAIL;
             f->truncated = (total > NET_FETCH_MAX_BODY);
+            if (f->err == ESP_OK && !f->truncated && f->len >= NET_FETCH_MAX_BODY) {
+                char extra;   /* 装满了也没超 Content-Length,或者根本没有 Content-Length:再读一个字节看后面还有没有 */
+                f->truncated = (esp_http_client_read(client, &extra, 1) > 0);
+            }
         }
         /* 内部 RAM 空闲:成功时 TLS 还连着（正文读完、还没 close）,是最吃内存的一刻;
          * 失败时是出错那一刻的值,只作参考 */
@@ -163,8 +172,11 @@ static JSValue net_fetch(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     url = JS_ToCStringLen2(ctx, &ulen, argv[0], 0);
     if (url == NULL)
         return JS_EXCEPTION;
-    if (ulen == 0 || ulen >= NET_URL_MAX ||
-        (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0)) {
+    if (ulen == 0 || ulen >= NET_URL_MAX) {
+        JS_FreeCString(ctx, url);
+        return JS_ThrowTypeError(ctx, "fetch(): url too long (max %d bytes)", NET_URL_MAX - 1);
+    }
+    if (strncmp(url, "http://", 7) != 0 && strncmp(url, "https://", 8) != 0) {
         JS_FreeCString(ctx, url);
         return JS_ThrowTypeError(ctx, "fetch(): url must start with http:// or https://");
     }

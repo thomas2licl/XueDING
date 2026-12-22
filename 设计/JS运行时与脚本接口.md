@@ -13,7 +13,7 @@ JS 是"业务逻辑的脚本层"，不是第二个系统：
 
 | 层 | 负责 | 语言 |
 |---|---|---|
-| 取网页、落盘、把界面改动应用到屏幕、系统事件 | C（`app_net` / `app_storage` / `app_ui` 显示任务 / `app_event`） | C |
+| 取网页、落盘、把界面改动应用到屏幕、系统事件 | C（`app_net` / `app_storage` / LVGL 显示任务（`bsp_lcd`）/ `app_event`） | C |
 | 取到数据之后的解析、规则、决定"显示什么" | 脚本 | JS |
 
 脚本通过下面第 4 节的原生接口使用系统能力，**不直接访问文件系统、网络驱动和 LVGL**。
@@ -24,7 +24,7 @@ JS 是"业务逻辑的脚本层"，不是第二个系统：
 |---|---|---|
 | `js` 任务 | 所有 JS 都在这里跑。优先级 1（全系统最低），栈 16KB 在 PSRAM，引擎堆整体在 PSRAM。没事就阻塞在作业队列上 | 栈在 PSRAM → 不得调任何走 flash 驱动的 API；不直接调 LVGL |
 | 显示任务（LVGL） | 每 33ms 把 `ui.*` 的操作队列应用掉 | — |
-| 取网页任务 | 每次 `net.fetch` 临时起一个（内部 RAM 栈 12KB），取完自删 | HTTPS 的连着时占约 47KB 内部 RAM → 同时最多 2 个（§4 `net.fetch`） |
+| 取网页任务 | 每次 `net.fetch` 临时起一个（内部 RAM 栈 12KB，优先级 1 与 `js` 任务同级），取完自删 | HTTPS 的连着时占约 47KB 内部 RAM → 同时最多 2 个（§4 `net.fetch`） |
 | `sys_evt` / `esp_timer` 任务 | 只往作业队列投一条，把 `js` 任务叫醒 | 不碰引擎 |
 
 护栏（宏写在 `app_js.c` 开头，取网页的几项在 `app_js_net.c`）：
@@ -58,13 +58,13 @@ JS 是"业务逻辑的脚本层"，不是第二个系统：
 
 | 接口 | 说明 |
 |---|---|
-| `console.log(a, b, …)`（别名 `print`） | 连成一行打到日志，标签 `app_js`；超 150 字节截断 |
+| `console.log(a, b, …)`（别名 `print`） | 连成一行打到日志，标签 `app_js`；一行缓冲 160 字节，超长截到 159 字节 |
 
 ### sys
 
 | 接口 | 说明 |
 |---|---|
-| `sys.on(name, cb) → true` | 订阅系统事件（名字见第 5 节）。`cb` 在 `js` 任务里被调 |
+| `sys.on(name, cb) → true` | 订阅系统事件（名字见第 5 节）。`cb` 在 `js` 任务里被调。**每个事件只能订一次**：同一个名字再订会抛异常（`already subscribed`），不会两个回调都收到 |
 | `sys.setTimeout(cb, ms) → id` | 一次性定时器，10ms ~ 24 小时；`id` 从 1 起 |
 | `sys.setInterval(cb, ms) → id` | 周期定时器 |
 | `sys.clearTimeout(id)` / `sys.clearInterval(id) → bool` | 两个可以混用 |
@@ -76,14 +76,14 @@ JS 是"业务逻辑的脚本层"，不是第二个系统：
 |---|---|
 | `net.state() → 0..5` | 0 未配置 / 1 连接中 / 2 已连接 / 3 无网络 / 4 找不到热点 / 5 密码错误（同 `app_net_state_t`） |
 | `net.info() → {state, ssid, rssi, ip}` | 状态快照 |
-| `net.fetch(url, cb) → true/false` | 异步 HTTP(S) GET。没网直接返回 `false`、不发请求。发出去了返回 `true`，取完在 `js` 任务里调 `cb(err, body)`：成功时 `err = null`、`body` 是字符串；失败时 `err` 是错误描述、`body = null`。正文上限 8KB（超出截断）、整次最长 10 秒、同时在途最多 4 个，其中 **HTTPS 最多 2 个**（每个连着时占约 47KB 内部 RAM；第 3 个直接抛异常，请求没发出去）。实测一次 HTTPS 请求 5~7 秒 |
+| `net.fetch(url, cb) → true/false` | 异步 HTTP(S) GET。URL 须以 `http://` 或 `https://` 开头、不超过 239 字节，否则抛异常。没网直接返回 `false`、不发请求。发出去了返回 `true`，取完在 `js` 任务里调 `cb(err, body)`：成功时 `err = null`、`body` 是字符串；失败时 `err` 是错误描述、`body = null`。正文上限 8KB（超出截断）；连接和每次读写各 10 秒超时（不是整次的截止时间，服务器慢慢滴数据时总时长可能超过 10 秒）；同时在途最多 4 个，其中 **HTTPS 最多 2 个**（每个连着时占约 47KB 内部 RAM；第 3 个直接抛异常，请求没发出去）。实测一次 HTTPS 请求 5~7 秒 |
 
 ### store
 
 | 接口 | 说明 |
 |---|---|
 | `store.get(key) → string \| null` | 没有返回 `null`。键名 1~15 字符 |
-| `store.set(key, value) → bool` | **异步写**：`true` 只表示已交给 `storage_task` 落盘。值上限 4000 字节；传空串 = 删掉这个键 |
+| `store.set(key, value) → bool` | **异步写**：`true` 只表示已交给 `storage_task` 落盘。值上限 4000 字节；传空串 = 删掉这个键（这一条是同步删，返回的是实际结果） |
 | `store.del(key) → bool` | 删除 |
 
 数据在 NVS 命名空间 `js`。只有"显式保存"这一个口子，不做 localStorage 式自动落盘（架构文档 2026-12-02 补注）。
@@ -92,13 +92,13 @@ JS 是"业务逻辑的脚本层"，不是第二个系统：
 
 | 接口 | 说明 |
 |---|---|
-| `ui.label({x, y, text}) → id` | 在 JS 的容器里建一个 label。最多 24 个，句柄可回收复用 |
-| `ui.set_text(id, text) → bool` | 改文字 |
+| `ui.label({x, y, text}) → id` | 在 JS 的容器里建一个 label。最多 24 个，句柄可回收复用。文字超过 47 字节会被截断 |
+| `ui.set_text(id, text) → bool` | 改文字（同样超过 47 字节截断） |
 | `ui.set_pos(id, x, y) → bool` | 挪位置 |
 | `ui.del(id) → bool` | 删掉，句柄作废 |
 | `ui.show()` / `ui.hide()` | 显示 / 隐藏 JS 的整块容器 |
 
-- 这些接口**入队即返回**，不等界面；队列满了这次操作丢弃、返回 `false`。
+- 这些接口**入队即返回**，不等界面；队列满了这次操作丢弃——`ui.label` 抛异常（句柄收回），其余返回 `false`。
 - 容器挂在 top layer、开机默认隐藏；不可点、不可滚，显示出来也不挡底下的界面收触摸。
 - 坐标系 = 横屏逻辑坐标 640×172。
 - V0.1 只有 label，用 LVGL 默认字体（只能显示 ASCII）。
@@ -110,14 +110,14 @@ JS 是"业务逻辑的脚本层"，不是第二个系统：
 | `netState` | `LL_EV_NET_STATE` | 数字，同 `net.state()` |
 | `timeSynced` | `LL_EV_TIME_SYNCED` | 无（载荷是结构体，暂不给） |
 | `wifiScanDone` | `LL_EV_WIFI_SCAN_DONE` | 数字，扫到的热点数 |
-| `alarmFired` | `LL_EV_ALARM_FIRED` | 无（同上） |
+| `alarmFired` | `LL_EV_ALARM_FIRED` | 数字，响的那条闹钟的 ID |
 | `alarmChanged` | `LL_EV_ALARM_CHANGED` | 无 |
 | `alarmStopped` | `LL_EV_ALARM_STOPPED` | 无 |
-| `timerFired` | `LL_EV_TIMER_FIRED` | 无 |
+| `timerFired` | `LL_EV_TIMER_FIRED` | 数字，这次倒计时的总秒数 |
 | `nightMode` | `LL_EV_NIGHT_MODE` | 1 进入 / 0 退出 |
 | `nightlightState` | `LL_EV_NIGHTLIGHT_STATE` | 1 开 / 0 关 |
 | `orientation` | `LL_EV_ORIENTATION` | 数字，`lv_display_rotation_t` |
-| `batteryState` | `LL_EV_BATTERY_STATE` | 无 |
+| `batteryState` | `LL_EV_BATTERY_STATE` | 无（载荷是结构体，暂不给） |
 | `weatherUpdated` | `LL_EV_WEATHER_UPDATED` | 无 |
 
 规则：载荷是 1 / 2 / 4 字节的转成数字；结构体载荷的暂不给参数。
@@ -132,7 +132,8 @@ JS 是"业务逻辑的脚本层"，不是第二个系统：
 - **HTTPS 同时只能有 2 个在途**：第 3 个调用会抛异常（内部 RAM 不够）。要取多个接口，在一个的回调里发下一个，或者用定时器错开。
 - 正文按 8192 **字节**截断，但 `body.length` 是字符数——中文多的时候两个数对不上，属正常。
 - `Date.now()` 可用：对时之后是真实时间（毫秒），缓存过期之类的判断可以用它。
-- 脚本里抛的异常只记日志，不会重启设备；同一处每次触发都会再抛一次，要自己修。
+- 脚本里抛的异常只记日志，不会重启设备；同一处每次触发都会再抛一次，要自己修。Promise / async 里没接住的错误也会记（日志是 `unhandled promise rejection`）。
+- 一次性定时器想在回调里"清掉自己再重挂"也可以（常见于防抖、轮询），运行时认得出下标已被新定时器复用。
 
 ## 7. 待定（要和用户定）
 
@@ -163,4 +164,4 @@ JS 是"业务逻辑的脚本层"，不是第二个系统：
 | 版本 | 日期 | 内容 |
 |---|---|---|
 | V0.1 | 2026-12-22 | 首版。随 `app_js` 正式运行时第一版：线程模型与护栏、脚本加载、`console` / `sys` / `net` / `store` / `ui` 五组原生接口、事件名表、写法约束、待定清单 |
-| V0.2 | 2026-12-22 | 有网实测后：`net.fetch` 加"HTTPS 同时最多 2 个"（§2 / §4）；运行时开机自建 `/store/js`、超限脚本告警退回内嵌（§3）；§6 补三条写法说明；§8 补有网实测与板上脚本加载实测；§7 第 3 / 4 条补实测结论 |
+| V0.2 | 2026-12-22 | 有网实测后：`net.fetch` 加"HTTPS 同时最多 2 个"（§2 / §4）；运行时开机自建 `/store/js`、超限脚本告警退回内嵌（§3）；§6 补三条写法说明；§8 补有网实测与板上脚本加载实测；§7 第 3 / 4 条补实测结论。**同日收工自查补充**（接口有三处小改）：①`alarmFired` / `timerFired` 的载荷是 4 字节整数（闹钟 ID / 倒计时总秒数），原先当成结构体没给脚本，现改成给数字（§5）；②取网页任务优先级从 4 降到 1（§2，与 `js` 任务同级，按"脚本发起的重活不挡别人"的原则；实测对握手期偶发的 44~45ms 单帧改善有限）；③超长 URL 的报错文案改成说"太长"；④同一事件重复订阅不再悄悄顶掉，改成抛异常（§4 `sys.on`）；⑤Promise / async 里没接住的异常现在会记日志（§6）。并补全文档漏写的约束：URL ≤239 字节、label 文字 ≤47 字节、`ui.label` 队列满时抛异常、"10 秒"是单次连接 / 读写的超时、`console.log` 截到 159 字节、传空串是同步删除 |

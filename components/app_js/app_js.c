@@ -9,8 +9,8 @@
  * 纪律（bsp_task.h）:本任务栈在 PSRAM,不得调任何走 flash 驱动的 API——存储一律经 app_storage,取网页在独立任务。
  *
  * 本文件还提供原生接口 console.* 与 sys.*:
- *   console.log(a, b, ...)                  打一行日志（连接成一行,超 150 字节截断）
- *   sys.on(事件名, cb)                       订阅系统事件;cb 在 js 任务里被调,载荷是 1/2/4 字节时转成数字
+ *   console.log(a, b, ...)                  打一行日志（连接成一行,超 159 字节截断）
+ *   sys.on(事件名, cb)                       订阅系统事件（每个事件只能订一次）;cb 在 js 任务里被调,载荷是 1/2/4 字节时转成数字
  *   sys.setTimeout(cb, ms) → id             10ms ~ 24h;到点在 js 任务里调 cb()
  *   sys.setInterval(cb, ms) → id
  *   sys.clearTimeout(id) / clearInterval(id)
@@ -71,6 +71,7 @@ typedef struct {
     app_js_cb_t *cb;
     uint8_t used;
     uint8_t interval;
+    uint8_t gen;    /* 下标每被新定时器占用一次就 +1:排队中的旧到期作业凭它作废 */
 } js_timer_t;
 
 typedef struct {
@@ -136,9 +137,9 @@ static int js_interrupt(JSRuntime *rt, void *opaque)
     return 0;
 }
 
-static void log_exception(JSContext *ctx)
+/* 打印一个异常值（错误对象带 stack）。exc 是借来的,这里不释放它 */
+static void log_error_value(JSContext *ctx, JSValueConst exc, const char *what)
 {
-    JSValue exc = JS_GetException(ctx);
     JSValue stack = JS_UNDEFINED;
     const char *msg = NULL;
     const char *st = NULL;
@@ -148,11 +149,29 @@ static void log_exception(JSContext *ctx)
     msg = JS_ToCStringLen2(ctx, NULL, exc, 0);
     if (JS_IsString(stack))
         st = JS_ToCStringLen2(ctx, NULL, stack, 0);
-    ESP_LOGE(TAG, "script error: %s%s%s", msg ? msg : "?", st ? "\n" : "", st ? st : "");
+    ESP_LOGE(TAG, "%s: %s%s%s", what, msg ? msg : "?", st ? "\n" : "", st ? st : "");
     JS_FreeCString(ctx, st);
     JS_FreeCString(ctx, msg);
     JS_FreeValue(ctx, stack);
+}
+
+static void log_exception(JSContext *ctx)
+{
+    JSValue exc = JS_GetException(ctx);
+
+    log_error_value(ctx, exc, "script error");
     JS_FreeValue(ctx, exc);
+}
+
+/* Promise 被拒绝却没人接（then 里抛了、async 函数的返回值没人 await）:
+ * 引擎在一个作业跑完后回调这里。不装这个钩子,这类错误一声不响就没了 */
+static void promise_rejection_tracker(JSContext *ctx, JSValueConst promise, JSValueConst reason,
+                                      bool is_handled, void *opaque)
+{
+    (void)promise;
+    (void)opaque;
+    if (!is_handled)
+        log_error_value(ctx, reason, "unhandled promise rejection");
 }
 
 /* ====================== 回调句柄 ====================== */
@@ -286,12 +305,16 @@ static void timer_release(int idx)
     t->used = false;
 }
 
-/* esp_timer 任务上下文:只投一条作业,不碰引擎 */
+/* esp_timer 任务上下文:只投一条作业,不碰引擎。带上代次——投出去到被处理之间,
+ * 这个下标可能已经被清掉又被另一只定时器占用 */
 static void timer_fire(void *arg)
 {
-    uint8_t idx = (uint8_t)((js_timer_t *)arg - s_timers);
+    js_timer_t *t = arg;
+    uint8_t msg[2];
 
-    app_js_post(APP_JS_JOB_TIMER, APP_JS_NO_SLOT, &idx, 1);
+    msg[0] = (uint8_t)(t - s_timers);
+    msg[1] = t->gen;
+    app_js_post(APP_JS_JOB_TIMER, APP_JS_NO_SLOT, msg, sizeof(msg));
 }
 
 static JSValue timer_add(JSContext *ctx, int argc, JSValueConst *argv, bool interval)
@@ -302,6 +325,7 @@ static JSValue timer_add(JSContext *ctx, int argc, JSValueConst *argv, bool inte
     };
     int32_t ms = 0;
     int i;
+    esp_err_t err;
 
     if (argc < 2 || !JS_IsFunction(ctx, argv[0]) || JS_ToInt32(ctx, &ms, argv[1]) != 0 ||
         ms < 10 || ms > 86400000)
@@ -323,10 +347,15 @@ static JSValue timer_add(JSContext *ctx, int argc, JSValueConst *argv, bool inte
     }
     s_timers[i].used = true;
     s_timers[i].interval = interval ? 1 : 0;
+    s_timers[i].gen++;
     if (interval)
-        esp_timer_start_periodic(s_timers[i].timer, (uint64_t)ms * 1000);
+        err = esp_timer_start_periodic(s_timers[i].timer, (uint64_t)ms * 1000);
     else
-        esp_timer_start_once(s_timers[i].timer, (uint64_t)ms * 1000);
+        err = esp_timer_start_once(s_timers[i].timer, (uint64_t)ms * 1000);
+    if (err != ESP_OK) {
+        timer_release(i);   /* 不留占着槽的半成品 */
+        return JS_ThrowInternalError(ctx, "timer start failed (%s)", esp_err_to_name(err));
+    }
     return JS_NewInt32(ctx, i + 1);   /* 0 留给"无效" */
 }
 
@@ -368,7 +397,8 @@ static JSValue sys_heap_used(JSContext *ctx, JSValueConst this_val, int argc, JS
 /* ====================== 原生接口:sys 事件 ====================== */
 
 /* 暴露给脚本的事件:名字 / 总线事件号 / 载荷字节数。
- * 载荷 1/2/4 字节的转成数字给回调;结构体载荷的（对时、闹钟、倒计时、电量）暂给 undefined。 */
+ * 载荷 1/2/4 字节的转成数字给回调;结构体载荷的（对时、电量）暂给 undefined;
+ * 本来就没有载荷的（闹钟列表变更 / 停铃 / 天气更新）回调没有参数。 */
 static const struct {
     const char *name;
     ll_event_id_t id;
@@ -377,10 +407,10 @@ static const struct {
     { "timeSynced",     LL_EV_TIME_SYNCED,      0 },
     { "netState",       LL_EV_NET_STATE,        1 },   /* 0 未配置 1 连接中 2 已连接 3 无网络 4 找不到热点 5 密码错误 */
     { "wifiScanDone",   LL_EV_WIFI_SCAN_DONE,   2 },
-    { "alarmFired",     LL_EV_ALARM_FIRED,      0 },
+    { "alarmFired",     LL_EV_ALARM_FIRED,      4 },   /* int32,响的那条闹钟的 id */
     { "alarmChanged",   LL_EV_ALARM_CHANGED,    0 },
     { "alarmStopped",   LL_EV_ALARM_STOPPED,    0 },
-    { "timerFired",     LL_EV_TIMER_FIRED,      0 },
+    { "timerFired",     LL_EV_TIMER_FIRED,      4 },   /* int32,这次倒计时的总秒数 */
     { "nightMode",      LL_EV_NIGHT_MODE,       1 },   /* 1 进入 / 0 退出 */
     { "nightlightState", LL_EV_NIGHTLIGHT_STATE, 1 },
     { "orientation",    LL_EV_ORIENTATION,      4 },
@@ -426,6 +456,12 @@ static JSValue sys_on(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     if (i >= sizeof(s_events) / sizeof(s_events[0]))
         return JS_ThrowTypeError(ctx, "on(): unknown event name");
 
+    /* 总线对同一事件按"处理函数"去重,而所有订阅共用一个 ev_handler:同一事件订第二次
+     * 只会把第一次的上下文顶掉（那个回调从此收不到事件,句柄也漏了）。所以每个事件只许订一次 */
+    for (slot = 0; slot < JS_SUBS; slot++) {
+        if (s_subs[slot].used && s_subs[slot].id == s_events[i].id)
+            return JS_ThrowTypeError(ctx, "on(%s): already subscribed", s_events[i].name);
+    }
     for (slot = 0; slot < JS_SUBS; slot++) {
         if (!s_subs[slot].used)
             break;
@@ -436,11 +472,12 @@ static JSValue sys_on(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     s_subs[slot].cb = app_js_cb_hold(argv[1]);
     if (s_subs[slot].cb == NULL)
         return JS_ThrowInternalError(ctx, "callback slots full");
+    s_subs[slot].id = s_events[i].id;   /* 先登记再订阅:回调靠它查载荷长度,订阅那一下事件就可能来 */
     if (app_event_subscribe(s_events[i].id, ev_handler, &s_subs[slot]) != ESP_OK) {
         app_js_cb_release(s_subs[slot].cb);
+        s_subs[slot].cb = NULL;
         return JS_ThrowInternalError(ctx, "subscribe failed");
     }
-    s_subs[slot].id = s_events[i].id;
     s_subs[slot].used = true;
     return JS_TRUE;
 }
@@ -536,14 +573,13 @@ static void handle_job(const js_job_t *job)
     int32_t num = 0;
 
     switch (job->type) {
-    case APP_JS_JOB_CB:
     case APP_JS_JOB_EVENT:
         if (job->slot >= JS_CB_SLOTS)
             break;
         cb = &s_cbs[job->slot];
         if (!cb->used || cb->gen != job->gen)
             break;   /* 回调已放掉或槽位已被别人占用 */
-        if (job->type == APP_JS_JOB_EVENT && job->len > 0) {
+        if (job->len > 0) {
             if (job->len == 1) {
                 num = job->payload[0];
             } else if (job->len == 2) {
@@ -562,12 +598,20 @@ static void handle_job(const js_job_t *job)
         break;
     case APP_JS_JOB_TIMER: {
         uint8_t idx = job->payload[0];
-        if (idx < JS_TIMERS && s_timers[idx].used) {
-            app_js_cb_call(s_timers[idx].cb, 0, NULL);
-            /* 一次性的到点即放;回调里已 clearTimeout 的这里是空操作 */
-            if (!s_timers[idx].interval)
-                timer_release(idx);
-        }
+        js_timer_t *t;
+        app_js_cb_t *tcb;
+        bool one_shot;
+
+        if (idx >= JS_TIMERS || job->len < 2 || !s_timers[idx].used ||
+            s_timers[idx].gen != job->payload[1])
+            break;   /* 已被清掉,或这个下标上已是另一只定时器 */
+        t = &s_timers[idx];
+        tcb = t->cb;
+        one_shot = (t->interval == 0);
+        app_js_cb_call(tcb, 0, NULL);
+        /* 一次性的到点即放。回调里若 clearTimeout 自己又重挂,这个下标上已经是新的一只——认回调句柄,别误杀 */
+        if (one_shot && t->used && t->cb == tcb)
+            timer_release(idx);
         break;
     }
     case APP_JS_JOB_FETCH:
@@ -578,13 +622,17 @@ static void handle_job(const js_job_t *job)
     }
 }
 
-/* 清空排队的微任务:Promise 的 then、async 函数 await 之后的那段靠它跑 */
+/* 清空排队的微任务:Promise 的 then、async 函数 await 之后的那段靠它跑。
+ * 返回 -1 = 这个微任务抛了异常且没人接:异常留在引擎里,不取走既不打日志也一直占着 */
 static void drain_promise_jobs(void)
 {
     JSContext *ctx1;
+    int r;
 
-    while (JS_ExecutePendingJob(s_rt, &ctx1) > 0) {
+    while ((r = JS_ExecutePendingJob(s_rt, &ctx1)) > 0) {
     }
+    if (r < 0 && ctx1 != NULL)
+        log_exception(ctx1);
 }
 
 static void js_task(void *arg)
@@ -607,6 +655,7 @@ static void js_task(void *arg)
     JS_SetMaxStackSize(s_rt, JS_ENGINE_STACK_BYTES);
     JS_SetMemoryLimit(s_rt, JS_HEAP_LIMIT_BYTES);
     JS_SetInterruptHandler(s_rt, js_interrupt, NULL);
+    JS_SetHostPromiseRejectionTracker(s_rt, promise_rejection_tracker, NULL);
     s_ctx = JS_NewContext(s_rt);
     if (s_ctx == NULL) {
         ESP_LOGE(TAG, "context init failed, scripts disabled");
@@ -648,6 +697,21 @@ static void js_task(void *arg)
     }
 }
 
+/* init 失败时把已分配的队列和表放掉（开机只走一次,留着也没人再用） */
+static void js_free_static_res(void)
+{
+    if (s_job_q != NULL) {
+        vQueueDelete(s_job_q);
+        s_job_q = NULL;
+    }
+    heap_caps_free(s_cbs);
+    heap_caps_free(s_timers);
+    heap_caps_free(s_subs);
+    s_cbs = NULL;
+    s_timers = NULL;
+    s_subs = NULL;
+}
+
 esp_err_t app_js_init(void)
 {
     if (s_inited)
@@ -659,18 +723,24 @@ esp_err_t app_js_init(void)
     s_subs = heap_caps_calloc(JS_SUBS, sizeof(*s_subs), MALLOC_CAP_SPIRAM);
     if (s_job_q == NULL || s_cbs == NULL || s_timers == NULL || s_subs == NULL) {
         ESP_LOGE(TAG, "init failed: no memory");
+        js_free_static_res();
         return ESP_ERR_NO_MEM;
     }
     /* 界面这边要先在显示任务里备好"按帧应用"的队列与定时器 */
     esp_err_t err = app_js_ui_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ui init failed: %s", esp_err_to_name(err));
+        js_free_static_res();
         return err;
     }
 
     s_slice_start_us = esp_timer_get_time();
     s_last_yield_us = s_slice_start_us;
-    bsp_task_create_psram_stack(js_task, "js", JS_TASK_STACK, NULL, JS_TASK_PRIO, &s_task_mem);
+    if (bsp_task_create_psram_stack(js_task, "js", JS_TASK_STACK, NULL, JS_TASK_PRIO, &s_task_mem) != pdPASS) {
+        ESP_LOGE(TAG, "init failed: js task not created, scripts disabled");   /* 降级,不 abort */
+        js_free_static_res();
+        return ESP_ERR_NO_MEM;
+    }
     s_inited = true;
     return ESP_OK;
 }

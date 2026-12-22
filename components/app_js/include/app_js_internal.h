@@ -22,12 +22,13 @@ bool app_js_cb_call(app_js_cb_t *cb, int argc, JSValueConst *argv); /* 异常只
 void app_js_cb_release(app_js_cb_t *cb);
 
 /* ---- 作业:别的任务 / 回调上下文用它叫醒 JS 任务 ----
- * 任意任务可调;载荷被拷贝;队列满则丢弃并计数,返回 false。回调类作业须在 JS 任务里处理。 */
+ * 任意任务可调;载荷被拷贝;队列满则丢弃并计数,返回 false。
+ * "丢了只是漏一次"的消息（定时器、事件）可以直接走这里;带了资源要收回的回传消息
+ * （取网页结果）必须自己重投,否则资源永远收不回（PROJECT_MEMORY #109）。回调类作业须在 JS 任务里处理。 */
 #define APP_JS_JOB_MAX_PAYLOAD  12
 #define APP_JS_NO_SLOT          0xFF
-#define APP_JS_JOB_CB           1   /* 调 slot 槽的回调,无参数 */
 #define APP_JS_JOB_EVENT        2   /* 系统事件:调 slot 槽的回调,载荷转成数字参数 */
-#define APP_JS_JOB_TIMER        3   /* 定时器:载荷 = 定时器下标 */
+#define APP_JS_JOB_TIMER        3   /* 定时器:载荷 = { 定时器下标, 代次 } */
 #define APP_JS_JOB_FETCH        4   /* 取网页结束:载荷 = 请求槽下标 */
 
 typedef struct {
