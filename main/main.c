@@ -28,6 +28,7 @@
 #include "app_motion.h"
 #include "app_timer.h"
 #include "app_ui.h"
+#include "app_js.h"
 
 static const char *TAG = "main";
 
@@ -91,6 +92,11 @@ void app_main(void)
     }
 
     bsp_task_create_psram_stack(slow_tick_task, "slow_tick", 3 * 1024, NULL, 2, &s_slow_tick_mem);
+
+    /* JS 引擎验证探针（临时;app_js.h 的 APP_JS_SPIKE 置 0 即不编入。进度 §6.2） */
+#if APP_JS_SPIKE
+    app_js_spike_start();
+#endif
 
     ESP_LOGI(TAG, "LocalLife running");
 }

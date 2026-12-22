@@ -59,8 +59,9 @@
 | espressif/esp_lcd_touch | 1.2.1 |
 | joltwallet/littlefs | ^1.23.1（2026-12-03 加,storage 分区 /store 挂载,进度 §6.9 十四） |
 | espressif/esp_codec_dev | ==1.3.6（2026-12-10 加,S3 音频:codec 设备层库,例程 08 锁定的版本;进度 §6.9 十八） |
+| espressif/quickjs-ng | ^0.14.0（**2026-12-22 加,JS 引擎,已选定**:乐鑫官方 esp-iot-solution 维护的 QuickJS-NG 移植,MIT + Apache-2.0,要求 IDF ≥5.4,完整现代 JS;与 `makgordon/esp-mquickjs` 同批三步验证后用户拍板选它,落选的那个依赖与 managed 组件已删,过程与数据见进度 §6.9 十九） |
 
-**依赖管理策略（2026-11-10 起）：** `managed_components/` 全量入库（vendor 化，约 183MB、约 5000 个文件——已跟踪 4903 + 2026-12-10 新增的 `espressif__esp_codec_dev` 89 个），
+**依赖管理策略（2026-11-10 起）：** `managed_components/` 全量入库（vendor 化，约 183MB、约 5000 个文件——已跟踪 4903 + 2026-12-10 新增的 `espressif__esp_codec_dev` 89 个 + 2026-12-22 新增的 JS 引擎 `espressif__quickjs-ng` 约 2.8MB;另:组件管理器用 git 源拉的包会带嵌套 `.git`,入库前必须删,PROJECT_MEMORY #100），
 clone 后**无需联网即可构建**；对 LVGL 的二次开发（改 demo、裁剪）直接改该目录，git 可追踪 diff。
 升级依赖用 `idf.py update-dependencies`，会产生大 diff，属预期。
 
@@ -151,9 +152,10 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 │   ├── app_audio/              # 音频中枢（2026-12-10 S3 实体化:播放任务 + 请求队列、程序合成"嘀嘀"提示音、两档音量）
 │   ├── app_voice/              # 离线语音（2026-12-14 先实体化灵敏度配置与 NVS ll/voice 持久化;识别/TTS 待 S4）
 │   ├── app_reminder/ app_weather/ app_album/ app_scene/   # 空壳（各 13 行）,随阶段实体化
-│   └── app_ui/                 # LVGL 页面,组件内平铺文件（非子目录）：app_ui.c（主页 v2 装配/夜间层/白层/横幅）、
+│   ├── app_ui/                 # LVGL 页面,组件内平铺文件（非子目录）：app_ui.c（主页 v2 装配/夜间层/白层/横幅）、
 │       │                       #   app_ui_nav（横滑导航,6 页）、ui_home_cards、ui_page_hourglass、ui_page_alarms、
 │       │                       #   ui_page_settings、ui_panel_display、ui_panel_network、ui_panel_sound（设置→声音面板,2026-12-14）、ui_style.h、boot_logo.c、fonts/
+│   └── app_js/                 # JS 底座（2026-12-22 起,引擎已定 QuickJS-NG,进度 §6.9 十九）：目前只有探针 app_js_spike.c（最低优先级、PSRAM 栈,开机 15s 后跑一轮测量:JSON 解析 / 调用开销 / 界面绑定——JS 只入队,LVGL 定时器在显示任务里按帧应用）；待换成正式运行时
 ├── bootloader_components/my_boot_hooks/   # bootloader 钩子（IO42 拉高实验版）,花屏实验留存,见 §9.3
 └── managed_components/         # 构建依赖 vendor 化全量入库（git 管理）
     ├── lvgl__lvgl/             # LVGL 9.5.0，含 demos/；二次开发改这里，diff 可追溯
@@ -308,7 +310,7 @@ COM 口：本板 USB 直连 S3 的 USB-Serial-JTAG（GPIO19/20,无桥接芯片�
 - [x] 验收时钟卡网络图标修复：连 WiFi 后时钟槽切走再切回,叹号应保持消失（**2026-11-26 验收 ✓**;滑动场景本就正常,另查出并修复"开机即连 WiFi 时叹号常驻"与"滑动卡片有概率死机",见 §8）
 - [x] 读 app_net `heap[...]` 探针日志,校准 PROJECT_MEMORY WiFi 初始化峰值（51K/40K）与内部 RAM 总账（**2026-11-26 完成**:现板连上热点,四点齐全——before-init 38883 → after-init 15223 → start 最低 13167 → got-ip 最低 11231,全链路峰值 27652 字节=27.0 KiB;11-25 未连 WiFi 的两次为 29148~29320;51K/40K 不成立,实测已入 PROJECT_MEMORY;总账当时为估算未改,**2026-11-28 已按阶段实测重做,见 §6.9**）
 - [ ] **JS 方案生死线实验**：PSRAM 任务栈（xTaskCreateStatic+SPIRAM 栈缓冲）——①正常跑 **✅ 2026-11-27 实测通过** ③栈高水位与切换延迟 **✅ 已量**（同一份负载比内部栈慢约 1%、切换往返与内部栈无差别、不崩;数字与原始日志见 §6.8"实测记录"）②**"零 flash 接触"纪律验证 ✅ 2026-11-27 实测通过**（"其他任务写 flash 时本任务仅被中断"属实:PSRAM 栈任务最长被停 28ms,数据与栈完好;顺带实测写 flash 撞上屏幕刷新也无害,见 §6.8。脚本任务设计为永不碰 flash;"自己调 flash/NVS 必崩"仍是官方文档结论,未实测）;PSRAM 水位探针（MALLOC_CAP_SPIRAM）未加,加后把 PSRAM 余量变成精确数
-- [ ] JS 引擎 spike（栈实验通过才做——①②③ 已通过,可以开工）：首选试官方组件 `makgordon/esp-mquickjs`（组件注册表现成,ESP32-S3 支持）;对照 QuickJS-NG（async/await 对 AI 生成友好,esp-mquickjs 功能子集待确认）;量基准/TLS 缓冲落点/GC 停顿。**2026-12-22 核实候选**（组件注册页 v0.2.1）:esp-mquickjs = Bellard MicroQuickJS 的 IDF 封装,MIT;**只支持 ES5 严格子集**（文档列出的扩展里没有 let / 箭头函数 / Promise / async,`Date` 只有 `Date.now()`,`for of` 只遍历数组,数组不能有空洞,只支持全局 eval）——取网页要做成回调式或阻塞式,脚本须按老写法写;**堆是创建上下文时传入的一块固定缓冲,引擎只在这块里分配**（可整块放 PSRAM → 内部 RAM 占用预计很小,待实测）,官方称约 100KB ROM（ARM 平台数字）、10KB RAM 可跑;**垃圾回收器会移动对象**（压缩式,无引用计数）——C 侧不得长期持有 `JSValue`,须经 `JS_PushGCRef`/`JS_PopGCRef` 句柄,绑定层按此设计;支持 PC 上预编译字节码嵌 ROM（`JS_RelocateBytecode`/`JS_LoadBytecode`）;JSON 支持未查。版本 0.2.1 较早期
+- [ ] JS 引擎 spike（栈实验通过才做——①②③ 已通过,可以开工）：首选试官方组件 `makgordon/esp-mquickjs`（组件注册表现成,ESP32-S3 支持）;对照 QuickJS-NG（async/await 对 AI 生成友好,esp-mquickjs 功能子集待确认）;量基准/TLS 缓冲落点/GC 停顿。**2026-12-22 核实候选**（组件注册页 v0.2.1）:esp-mquickjs = Bellard MicroQuickJS 的 IDF 封装,MIT;**只支持 ES5 严格子集**（文档列出的扩展里没有 let / 箭头函数 / Promise / async,`Date` 只有 `Date.now()`,`for of` 只遍历数组,数组不能有空洞,只支持全局 eval）——取网页要做成回调式或阻塞式,脚本须按老写法写;**堆是创建上下文时传入的一块固定缓冲,引擎只在这块里分配**（可整块放 PSRAM → 内部 RAM 占用预计很小,待实测）,官方称约 100KB ROM（ARM 平台数字）、10KB RAM 可跑;**垃圾回收器会移动对象**（压缩式,无引用计数）——C 侧不得长期持有 `JSValue`,须经 `JS_PushGCRef`/`JS_PopGCRef` 句柄,绑定层按此设计;支持 PC 上预编译字节码嵌 ROM（`JS_RelocateBytecode`/`JS_LoadBytecode`）;JSON 支持未查。版本 0.2.1 较早期。**2026-12-22 第 1 步完成（不用板子的部分）**:改成两个候选同批对比——又核到官方有 `espressif/quickjs-ng`（esp-iot-solution 维护,2026-05 上架,4,578 次下载,完整现代 JS）;新增探针组件 `components/app_js/`,CMakeLists 二选一编译（**两个引擎导出同名不同参的 `JS_*` 符号,不能同时链,未选中的不进固件**）。**编译期占用（对比 HEAD 基线 bin `0x2f3c00`:代码 843,960 / rodata 2,102,516 / DIRAM 191,663）**:MicroQuickJS 版 `0x313f30`——+131,888B（代码 +111,348、rodata +20,896）,静态内部 RAM 仅 +420B;QuickJS-NG 版 `0x38d030`——+627,760B（代码 +525,920、rodata +99,004）,静态内部 RAM +3,172B;两版自研代码零告警,分区余量 62% / 56%,**flash 与静态内部 RAM 都不是约束**。源码核到的事实:esp-mquickjs 的 `JSON.parse` / `stringify` 在（预编译标准库表里有）,但**没有运行期注册 C 函数的接口**（C 函数只能写进预编译标准库表）、公开头只暴露一次性接口 `esp_mqjs_run_script`（堆写死 16KB 且 `malloc` 落内部 RAM）→ 探针经私有 include 路径直接用引擎原生 API、堆自己分配到 PSRAM;quickjs-ng 默认分配器走 `malloc`（小对象全落内部 RAM）→ 探针用 `JS_NewRuntime2` 整体改道 PSRAM,默认栈上限 1MB → 用 `JS_SetMaxStackSize` 压到 40KB,运行期注册 C 函数是常规做法。**待板子（当时 COM9 未接）:第 2/3 步**——两版探针固件各烧一次,量运行期内部 RAM / PSRAM、~2.5KB 天气 JSON 解析与整数 / 字符串 / 数组基准耗时、GC 停顿、C↔JS 绑定,再做最小界面绑定。**2026-12-22 第 2 步完成**:板子接上后两版各烧一次,数据与结论见 §6.9 十九——**两个都过线,建议选 QuickJS-NG（待拍板）**;JS 任务优先级必须低于业务任务（PROJECT_MEMORY #101）;下一步 = 第 3 步最小界面绑定。**同日稍后:用户"听你的"定了 QuickJS-NG**,esp-mquickjs 的依赖与 managed 组件已删;**第 3 步最小界面绑定完成**（"JS 任务直接拿 LVGL 锁"对比"JS 只入队、显示任务按帧应用",结论=必须走入队,§6.9 十九与 PROJECT_MEMORY #102）。下一步 = 探针换正式运行时 → JS 卡片 API 契约文档 → 架构 / 规范改口径 → 天气 JS 版
 - [ ] （不依赖板子）JS 卡片 API 契约文档：卡片 schema + native API 表 + net.fetch 护栏（max_bytes/timeout/限流）+ 凭证 NVS 按名引用 + 沙箱规则（零 flash 接触,NVS/文件经 `storage_task`,第一阶段已建,见 §6.9 五）+ 渲染分级。**2026-12-03 补:渲染分级须与脏区机制配套——JS 样式变更=大量小脏区高频更新（数字跳变/图标状态/进度条）,恰是局部刷新最大受益帧型;API 层鼓励卡片局部更新（脏区友好）,禁止 rAF 式全屏逐帧动画。若 JS 动画需求落地,①（直传+局部刷新）从可选项升级为前置项（小更新 40→8ms,JS 动画丝滑度天花板与 CPU 预算同时抬高;另顺带降低 §6.9 待查的页点区每秒 3 帧稳态重绘功耗）**
 - [ ] **XIP from PSRAM 验证**（前置的栈实验 ①②③ 已通过）：开 `CONFIG_SPIRAM_XIP_FROM_PSRAM` 后,PSRAM 栈任务能否安全调用 flash 驱动（文档称写 flash 期间不关缓存）;量 PSRAM 多占多少、开机变慢多少。依据与风险见 §6.8
 - [ ] **为语音腾内部 RAM**:五项做法与估算见 §6.9"三、下一步";**第①项关颜色格式已落地 ✅ 2026-12-01——稳态余量 110,443 字节/最大连续块 48KB,语音缺口（65~78KB）已补平,验收记录 §6.9 四**;**第④项任务栈搬 PSRAM 已落地 ✅——第一步 2026-12-02 slow_tick/motion/pwr_key 共 8KB（§6.9 九）;第二步 2026-12-03 LVGL 主任务 8KB 钉核搬入,堆布局实测最大连续块 48K→94.5K,before-init 129,811（§6.9 十一）;LittleFS 落地后 128,107（§6.9 十四）;LVGL 对象池迁 PSRAM 后 189,111（2026-12-04,§6.9 十五）;U12 夜间层加入后 188,943（2026-12-07,−168B）;声音第一版加入后 187,639（2026-12-10,−1.3KB）;收工自查修正后 187,751（2026-12-11,干净构建）;swdraw 8KB 暂缓（vendor 补丁风险,激活条件=语音实测差这 8K,PROJECT_MEMORY #53）;主题收官**;②③视语音引入时实测占用再决定是否继续;每项改完上板对比余量、刷新和显示
@@ -866,6 +868,63 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 - **可复用的设计要点**:①出声链路的**开关顺序是硬件决定的契约**,不是可以按直觉调整的实现细节——拿不准就做对比实验让耳朵定;②短提示音不必进固件资源表,程序合成几十行、改频率/节奏只动一个宏;③"会话"把上下电、音量同步、请求抢占收在一处,入口永远只是入队;④会话保持时间要匹配重开成本:重开半秒就保持 1s。
 - **遗留**:白噪音/音乐/动画（正式声音中心,稿 05,用户想放 JS 里做）;录音 ES7210 未接;固件资源表里的正式铃音。若将来嫌首声半秒延迟,可评估"功放与 codec 常开"（空闲电流估约 10mA 量级,器件手册口径,未实测）。
 
+**十九、JS 引擎选型实测（2026-12-22;探针代码在 `components/app_js/`,验证期临时件;选型已定 QuickJS-NG——用户当日拍板"听你的"）**
+
+**目的**：回答"JS 引擎在这块板上吃不吃得消",给"天气 / 声音动画用 JS 做"定底座。两个候选同批对比——①MicroQuickJS（`makgordon/esp-mquickjs` 0.2.1,个人维护,ES5 严格子集,堆是创建时传入的一块固定缓冲）;②QuickJS-NG（`espressif/quickjs-ng` 0.14.0,乐鑫官方,完整现代 JS,默认分配器走 `malloc`）。
+
+**探针做法**（`app_js_spike.c`）：开机 15s 后起一个任务,堆在 PSRAM、栈在 PSRAM（64KB）,两个引擎共用同一份 ES5 测试脚本——编译执行、C 调 JS（带状态连调两次）、`JSON.parse` 一份 ~2.5KB 的仿 Open-Meteo 天气数据 ×20、整数 / 字符串 / 数组三个基准（答案与 C 里算的核对）、造 3000 个对象后连做两次 GC、释放后看堆回不回基线。QuickJS-NG 另验现代语法、自己注册的 C 函数、async / Promise 任务队列。抓日志 = 烧录后用 PowerShell `System.IO.Ports.SerialPort` 读 COM9 45~55s。
+
+**编译期占用**（对比 HEAD 基线 bin `0x2f3c00`:代码 843,960 / rodata 2,102,516 / DIRAM 191,663）:
+
+| | MicroQuickJS `0x313f30` | QuickJS-NG `0x38d030` |
+|---|---|---|
+| 固件增量 | +131,888B | +627,760B |
+| 其中代码 / rodata | +111,348 / +20,896 | +525,920 / +99,004 |
+| 静态内部 RAM（DIRAM） | +420B | +3,172B |
+| 分区余量 | 62% | 56% |
+
+（分段数字量自第一版探针,定稿版只多了优先级改动与一行日志。两版自研代码零告警。）
+
+**板上实测**（探针任务优先级 1;两个引擎各烧一次,基准答案都与 C 核对一致,释放后 PSRAM 都回基线。基线:内部空闲 158~161KB / 284~286KB,PSRAM 空闲 7,939,7xx / 8,388,608）:
+
+| 指标 | MicroQuickJS | QuickJS-NG |
+|---|---|---|
+| 初始化 | 0.56ms | 22.0ms |
+| 内部 RAM（全程最大占用） | 0.4KB | 0.5KB |
+| PSRAM 堆 | 固定 256KB 缓冲,一次占满 | 初始化后 69KB;脚本 + 天气对象后 89KB（1,274 块） |
+| 编译 + 执行 ~4KB 脚本 | 17.0ms | 41.5ms |
+| `JSON.parse` ~2.5KB | 5.24ms / 次 | 6.65ms / 次 |
+| 整数循环 100 万次 | 5,562ms | 2,691ms |
+| 字符串拼接 1000 次 | 103ms | 33ms |
+| 数组 push + 求和 1 万次 | 170ms | 105ms |
+| 新建 3000 个对象 | 89ms | 499ms |
+| GC（带垃圾 / 只走存活对象） | 2.85 / 0.95ms | 2.28 / 2.40ms |
+| C 调一次 JS 函数 | 0.34~0.37ms | 0.32~0.40ms |
+| 任务栈实际最多用了 | ≤2.5KB | ≤6.3KB |
+| JS 跑着时的 flush perf | avg 40 / max 42ms | avg 40 / max 42ms |
+| 现代语法 / async 任务队列 | 无（ES5 子集） | ✓（`ok 8-9-42-3-7`;Promise 0→5） |
+
+**结论**：①**两个都过线**——引擎常驻内部 RAM 都不到 1KB（线是 20KB）、GC 停顿 ≤3.3ms、优先级放低后界面不受影响（flush 40ms 不变）,flash 也不是约束。②**建议选 QuickJS-NG**：整数循环快 2 倍、字符串快 3 倍,语言完整,运行期注册 C 函数是常规做法,乐鑫维护;代价 = flash 多约 480KB、初始化 22ms、新建对象慢 5 倍。MicroQuickJS 的长处是省（flash 132KB、堆定长不碎片、起来 0.5ms）,短处是只认 ES5 严格子集、**C 函数只能写进预编译标准库表**（加一个原生接口就要重新生成标准库）、回收时对象会移动（C 侧得走句柄）。③**速度口径**：这块板上 JS 大约每秒 18~37 万次简单循环,解析一份天气 JSON 要 5~7ms——做"取数 → 解析 → 规则 → 更新几个控件"够用,**每帧的重逻辑不能放 JS 里**（25fps 一帧才 40ms）。④"C 调一次 JS 函数 0.2~0.4ms"偏慢,原因未查,做界面绑定时专门量。
+
+**踩坑**：探针最初用优先级 3——MicroQuickJS 版死循环把 `slow_tick` 饿了约 3s,里面读 RTC 的 I2C 超时 → `ESP_ERROR_CHECK` abort,板子进重启循环;同优先级的 QuickJS-NG 版没崩,但界面单帧从 40ms 涨到 771~934ms。降到优先级 1 后两版都稳、界面不受影响（PROJECT_MEMORY #101）。另:`JS_DumpMemory(ctx, 1)` 是逐对象打印,一刷上千行,抓满 55s 都没打完——探针里已去掉。
+
+**第 3 步:最小界面绑定（2026-12-22,用户"听你的"定了 QuickJS-NG 之后做;MicroQuickJS 的依赖与 managed 组件已删,`dependencies.lock` 同步）**。先做了一版"JS 任务每次拿 LVGL 锁直接改控件"（3a）,上板发现界面一忙、每次锁交接都让显示任务画满一帧,连续改到第 19 轮 JS 就拿不到锁（200ms 超时）;改成"JS 只往队列里写要做什么,一个 LVGL 定时器在显示任务里按帧（30ms）统一应用"（3b,探针当前内容）,同样三项对照:
+
+| 指标 | 3a 直接拿锁 | 3b 入队、显示任务应用 |
+|---|---|---|
+| C 调一次空 JS 函数（现查全局 / 提前存函数值） | 4.56 / 1.85µs | 4.35 / 1.87µs |
+| JS 建 10 个 label | 328.69ms | 3.93ms（控件随后由显示任务创建,300ms 后核对已建好） |
+| 每秒一轮:改 10 个 label + 挪 1 个（最小 / 平均 / 最大） | 5.56 / 14.40 / 56.78ms | 1.56 / 1.76 / 2.76ms |
+| 连续尽快改 100 轮（最小 / 平均 / 最大） | 第 19 轮锁超时中止;前 18 轮 4.21 / 82.56 / 187.72ms | 100 轮全完成:0.89 / 1.84 / 2.61ms |
+| 对照:只拼 10 段文字、不碰界面 | 1.29ms / 轮 | 1.71ms / 轮 |
+| 队列 | — | 应用 1,176 条、丢 0 条;界面最终文字核对正确 |
+| 期间的 flush perf | avg 40 / max 56ms | avg 40 / max 57ms |
+| 任务栈（64KB → 16KB）最多用了 | — | ≤6.4KB |
+
+**第 3 步结论**：①第 2 步记的"C 调一次 JS 要 0.2~0.4ms"是单次测量的噪声,连测 1000 次是 2~5µs,可忽略;②一轮"改 10 个 label"的时间几乎全是 JS 拼字符串（约 1.3~1.7ms,数字转字符串偏慢）,入队本身每轮只多 0.1~0.2ms;③**别的任务改界面必须走"入队 → 显示任务按帧应用",不能让 JS 任务自己去拿 LVGL 锁**（PROJECT_MEMORY #102）;④16KB 任务栈够用。屏幕上那块深色面板和 10 行字就是这步探针画的,测完自动删。
+
+**待做（按顺序）**：①把探针换成正式运行时 `app_js`（任务:优先级 1 / PSRAM 栈 16KB;引擎堆走 PSRAM、上限可配;原生接口:日志、存储、取网页、界面入队;脚本从 LittleFS 加载;系统事件 → 调 JS 回调）;②写"JS 卡片 API 契约"文档;③架构 §3 / §5 / §9 与开发规范 §7 改口径（脚本层用 JS,其余仍是 C）;④天气 JS 版先用 Open-Meteo 跑通。
+
 ---
 
 ## 7. 开发规范
@@ -915,7 +974,9 @@ I (23745) probe: t=18s heap-by-task[wifi] internal=16164 blocks=30 psram=63946
 
 | 日期 | 变更内容 |
 |------|----------|
-| 2026-12-22 | **JS 引擎候选核实（纯文档，无代码）**：查了组件注册页 `makgordon/esp-mquickjs` v0.2.1（JS spike 的首选候选）。**事实**：它是 Bellard MicroQuickJS 的 ESP-IDF 封装，MIT；只支持 ES5 严格子集（文档列出的扩展里没有 let / 箭头函数 / Promise / async，`Date` 只有 `Date.now()`）；堆是创建上下文时传入的一块固定缓冲（可整块放 PSRAM），官方称约 100KB ROM（ARM 平台数字）、10KB RAM 可跑；垃圾回收器会移动对象，C 侧须经 `JS_PushGCRef` / `JS_PopGCRef` 句柄持有 JS 值；支持 PC 预编译字节码嵌 ROM。**结论**：仍作 spike 首选，但脚本须按 ES5 子集写、绑定层须按句柄设计，记入 §6.2。JSON 支持未查，flash 增量与板上内存实测未做。**夜间模式触摸路径销账**：用户确认"电源键短按手动进 → 摸屏退 → 30s 后照常再自动进"已上板验证通过（12-14 起挂的待确认项，见下方 12-14 两行）。**环境更正**：曾把机器上的 COM5（`VID_303A&PID_1001`）误当成板子并改写 §2，用户指正那是别的设备、本板仍是 COM9，§2 已改回并加了提醒（PROJECT_MEMORY #98） |
+| 2026-12-22 | **JS 引擎选型定稿 + 第 3 步最小界面绑定（有代码,未提交时的状态以 git 为准）**：用户"听你的"→ 选定 QuickJS-NG;删掉 `makgordon/esp-mquickjs` 的依赖与 managed 组件（`dependencies.lock` 同步,探针里的引擎开关一并去掉）。探针任务栈 64KB→16KB,加界面绑定:先做"JS 任务直接拿 LVGL 锁改控件"（建 10 个 label 329ms、每秒一轮 5.6~56.8ms、连续改到第 19 轮 200ms 锁超时,界面本身不受影响）,再改"JS 只入队、LVGL 定时器在显示任务里按帧应用"（建 3.9ms、每秒一轮 1.6~2.8ms、连续 100 轮全完成平均 1.84ms、应用 1,176 条丢 0、界面最终文字核对正确、flush 仍 avg 40ms）;C 调一次空 JS 函数连测 1000 次是 2~5µs（第 2 步记的 0.2~0.4ms 是单次测量的噪声）;16KB 栈实测最多用 6.4KB。**结论**:别的任务改界面必须走"入队 → 显示任务按帧应用"（PROJECT_MEMORY #102）;下一步见 §6.9 十九"待做"。**现在板上与构建目录里是这版探针固件**（bin `0x38d7b0`,`App version 7c1a31b-dirty`;开机 15s 后屏幕上会出现一块深色面板和 10 行字,约 8s 后自动消失）;架构文档头部加 12-22 补注、§3 组件树补 `app_js`（24→25 个,版本号不变） |
+| 2026-12-22 | **JS 引擎验证第 1 步（编译期部分;有代码,未提交时的状态以 git 为准）**：用户说"做 JS 引擎验证"。新增 `components/app_js/`（探针 `app_js_spike.c` + CMakeLists 选引擎）,`main` 开机起探针任务（PSRAM 栈 64KB,15s 后跑一轮测试脚本）;`main/idf_component.yml` 临时加两个候选依赖并拉取（`dependencies.lock`、`managed_components/` 各新增两个组件;esp-mquickjs 带的嵌套 `.git` 已删）。**结果**:两版都编过、自研代码零告警;对比基线 bin `0x2f3c00`（代码 843,960 / rodata 2,102,516 / DIRAM 191,663）——MicroQuickJS 版 `0x313f30`（+131,888B:代码 +111,348、rodata +20,896;DIRAM +420）;QuickJS-NG 版 `0x38d030`（+627,760B:代码 +525,920、rodata +99,004;DIRAM +3,172）;分区余量 62% / 56%。**结论**:flash 与静态内部 RAM 都不是约束。新坑 PROJECT_MEMORY #99（后台构建 exit code 为 0 不代表成功）、#100（managed 组件带嵌套 .git）。板子当时没接。**同日稍后板子接上（COM9）,第 2 步上板实测完成**:两版探针固件各烧一次——MicroQuickJS 版用优先级 3 时死循环把 slow_tick 饿了约 3s、读 RTC 的 I2C 超时 abort 重启,降到优先级 1 后两版都稳且界面不受影响（flush 40ms 不变）;实测数据与结论"**两个都过线,建议选 QuickJS-NG（待拍板）**"见 §6.9 十九,新坑 #101（JS 任务优先级必须低于业务任务）。**现在板上与构建目录里都是 QuickJS-NG 版探针固件**（bin `0x38d030`,`App version 7c1a31b-dirty`,开机 15s 后跑一轮测量,只打日志）,不是 `a66dad7`（稍后第 3 步又换了新版探针,见上一行） |
+| 2026-12-22 | **JS 引擎候选核实（纯文档，无代码）**：查了组件注册页 `makgordon/esp-mquickjs` v0.2.1（JS spike 的首选候选）。**事实**：它是 Bellard MicroQuickJS 的 ESP-IDF 封装，MIT；只支持 ES5 严格子集（文档列出的扩展里没有 let / 箭头函数 / Promise / async，`Date` 只有 `Date.now()`）；堆是创建上下文时传入的一块固定缓冲（可整块放 PSRAM），官方称约 100KB ROM（ARM 平台数字）、10KB RAM 可跑；垃圾回收器会移动对象，C 侧须经 `JS_PushGCRef` / `JS_PopGCRef` 句柄持有 JS 值；支持 PC 预编译字节码嵌 ROM。**结论**：仍作 spike 首选，但脚本须按 ES5 子集写、绑定层须按句柄设计，记入 §6.2。JSON 支持未查，flash 增量与板上内存实测未做（**同日稍后:JSON 已核到支持,flash 增量已量,见上一行;板上内存实测仍待板子**）。**夜间模式触摸路径销账**：用户确认"电源键短按手动进 → 摸屏退 → 30s 后照常再自动进"已上板验证通过（12-14 起挂的待确认项，见下方 12-14 两行）。**环境更正**：曾把机器上的 COM5（`VID_303A&PID_1001`）误当成板子并改写 §2，用户指正那是别的设备、本板仍是 COM9，§2 已改回并加了提醒（PROJECT_MEMORY #98） |
 | 2026-12-17 | **天气数据源调研（新建 `设计/天气数据源选型.md` V1.0，纯文档无代码）**：用户问"除了和风还有什么天气 API 可做备选"。查各家官方价目页 / 接口文档 + 本机直连实测（公司网络，`curl --noproxy '*'`）后成文。**事实**：和风天气类每月前 5 万次免费（之后 0.0007 元/次），新版实时接口按经纬度取数、JWT 鉴权、API Host 账号专属；高德天气个人认证仅 5,000 次/月（QPS 3，限非商业且只享 1 年），只有实况 + 3 天预报、无逐小时；Open-Meteo 非商用免费免 key（1 万次/天），一次请求同时拿实况 / 逐小时 / 逐日，但服务器在欧美；心知免费版只 3 项（实况两要素 / 3 天逐日 / 6 项生活指数），开发者套餐 99 元/年起才有逐小时 / 预警（限个人、不可商用）；彩云 0 元档是一次性 1 万次，分钟级降水不在低价档权益清单里；OpenWeather 免费档 100 万次/月。**实测**：国内四家 0.07~0.37s 且每次都通；Open-Meteo 1.8~3.8s（7 次都通），它的地理编码域名解析失败；OpenWeather 3 次里 1 次 12 秒超时。**结论（建议，待用户拍板）**：主用和风不变，高德做运行兜底，Open-Meteo 做开发期先行源。同步：§4 目录树、§6.2 待办、需求文档 §二.2 指针。板上连通性 / 耗时 / TLS 内存占用未测。**同日更正一处口径**（用户追问"HTTPS 为什么必须放内部 RAM 栈"）：核对 IDF 5.5.4 源码后确认 §6.8 的纪律只管"任务自己调 flash 驱动",HTTPS 常规路径不调（证书包是嵌入的常量数组）,取网页任务栈可放 PSRAM,首版保守用内部栈;详见 §6.8 的 12-17 补充 |
 | 2026-12-14 | **收工复核**：提交 `a66dad7`（收工自查）后重建重烧——另起 `E:\_llclean` 全量干净构建（自研代码零告警;全量编译的告警均来自第三方:LVGL 段属性冲突、FreeRTOS `atomic.h` 未用函数）,再在提交版上增量重建,bin `0x2f3c00`（较 `9ff50f8` 的 `0x2f3bf0` +16B）;开机 `App version: a66dad7`（无 -dirty）、Compile time 20:15:13;`LocalLife boot` → storage_task 1.28s → `nav ready: 6 pages` 5.44s / UI ready 5.46s;`display cfg: normal 51 night 10, night on 16:00-08:00`、`vol sys 75 alarm 100`（用户下午拖动后落盘的值）、`voice cfg ready: sens=mid`;**32.5s `night mode on` → 32.6s `night layer shown`**（开机 30s 自动进入,删静音标志后自动路径正常;手动短按进→摸屏退→30s 再进这条触摸路径当时待用户确认,**2026-12-22 用户确认已验证通过**）;本次开机热点未开（`reason 201 (no AP)` → 退避重试）,无 got-ip 数字;内部 RAM before-init **187,759** / after-init 159,859 / after-start 159,623（最低 157,803）,较 12-11 干净构建各 +8B;LVGL 池 free 8,007,424/8,384,020;flush perf avg 39~40 / max 40~41ms;零 Guru/assert/看门狗。**板上固件=仓库 HEAD**（本条记录提交仅改文档）;临时构建目录 `E:\_llclean` 与构建日志用后已删。过程坑:干净构建两次"失败"实为输出管道被 `Select-Object -First` 截断留下的半成品目录（PROJECT_MEMORY #96）、照复核意见删"多余" include 编译才见错误码依赖（#97） |
 | 2026-12-14 | **收工自查（四路并行只读复核 `9ff50f8` 全部代码 diff 与六份文档）**：**代码**：①`app_ui.c` `night_layer_press_cb` 补挂 `LV_EVENT_PRESS_LOST` 刷新活动时间（`lv_indev_wait_release` 拦截后松手不再发 indev 级 RELEASED，补记后空闲计时仍与其他触摸一致从松手起算）；②`app_voice/CMakeLists.txt` 去掉不再使用的 `app_event` 依赖；③`main.c` 启动/运行日志去掉过时 `(S1 skeleton)` 字样；④修正 8 处过期代码注释（`app_audio.h`、`ui_panel_display.c`、`app_ui.h`、`ui_page_hourglass.c/.h`、`app_power.c/.h`、`app_storage.h`、`app_net.c` 注明 `nvs.h` 仅用错误码 `ESP_ERR_NVS_NOT_FOUND`）。**文档**：更正四路复核翻出的 20 余处——三处“全天时段永久锁死”改准确（原逻辑改开关/时段可清，应为不出时段不会自动解除）、进度 §8 编号缺④/§1 需求行补声音迁入/§5 指针补 §8/§6.2·§6.9 已有 5 个键（加 `voice`）/§7 听感示例改“设置→声音面板”/§6.9 十六·十七·十八旧段补 12-14 修订注；交互规范头部版本补 12-14 补注、§2.1 去“声音页标题”、§7.5 补 `PRESS_LOST` 与立刻刷新、§10.1 补注；架构 §3“主页 v1”→“主页 v2”、§10 z 序补页点最先、§11d 自动进入表补“`night_en` 开 且”与去“声音页音量”；需求头部 V1.6 补迁入注与 §3 补语音灵敏度先落地；UI 跟踪 U10/§6 12-08 条补 12-14 修订注；PROJECT_MEMORY #47/#73/#81 同步。**自研代码零告警全量干净构建通过**（`E:\_llclean`，bin `0x2f3c00`） |

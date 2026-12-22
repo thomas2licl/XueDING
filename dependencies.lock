@@ -71,6 +71,16 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 1.2.1
+  espressif/quickjs-ng:
+    component_hash: 51ead31abca34af01a44df24128e9ea10331cf35beb976a18fae62a03d36d6e2
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=5.4'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 0.14.0
   idf:
     source:
       type: idf
@@ -96,9 +106,10 @@ direct_dependencies:
 - espressif/esp_codec_dev
 - espressif/esp_io_expander_tca9554
 - espressif/esp_lcd_axs15231b
+- espressif/quickjs-ng
 - idf
 - joltwallet/littlefs
 - lvgl/lvgl
-manifest_hash: 60513b849a91187585b9a6f7dbd9ec419e0b74537be5d1ca1ac8818fe466e331
+manifest_hash: dd73a6f1cf9aacbf92a8ee85be4d431be2577aff5ff1020eebc2974565571262
 target: esp32s3
 version: 2.0.0

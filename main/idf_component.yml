@@ -11,3 +11,6 @@ dependencies:
   joltwallet/littlefs: ^1.23.1
   # 板载 ES8311/ES7210 codec 统一接口（S3 音频,2026-12-10;版本与例程 08_Audio_Test 锁定的一致）
   espressif/esp_codec_dev: "==1.3.6"
+  # JS 引擎（2026-12-22 JS 底座验证,进度 §6.9 十九）:与 makgordon/esp-mquickjs 同批对比后选定
+  # espressif/quickjs-ng = 乐鑫官方的 QuickJS-NG 移植（esp-iot-solution 维护,完整现代 JS,要求 IDF ≥5.4）
+  espressif/quickjs-ng: "^0.14.0"
