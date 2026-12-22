@@ -147,8 +147,8 @@ JS 是"业务逻辑的脚本层"，不是第二个系统：
 
 | 项 | 数 |
 |---|---|
-| 固件增量（对比加 JS 之前） | +868KB（QuickJS-NG 约 628KB + esp_http_client / TLS 约 240KB）；bin `0x3c7b90`，分区余 53% |
-| 静态内部 RAM | +3.8KB；开机内部空闲比 12-14 少约 4.1KB（before-init 183,671 / after-start 155,535） |
+| 固件增量（对比加 JS 之前） | +869KB（QuickJS-NG 约 628KB，其余是 esp_http_client / TLS 与 `app_js` 自身约 241KB）；bin `0x3c7fb0`（HEAD `2f2e2ed` 全量干净构建），分区余 53% |
+| 静态内部 RAM | +3.8KB（DIRAM 195,439）；开机内部空闲比 12-14 少约 4.1KB（before-init 183,671 / after-start 155,535；连上网后 got-ip 148,655、最低 144,535）。HEAD `2f2e2ed` 全量干净构建重烧，读数相同 |
 | 引擎堆（PSRAM） | 默认脚本空闲时约 77KB / 1,112 块 |
 | 自检（没网） | 临时脚本 8 项全过：存储读空键与异步写后读回、没网时 `net.fetch` 返回 false、坏 URL 抛异常、`ui.label` / `ui.show`、`setTimeout`、`setInterval`、Promise 微任务 |
 | 界面 | 自检每秒改 3 个 label 期间 flush perf 仍 avg 40 / max 42ms |
