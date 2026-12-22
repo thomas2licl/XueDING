@@ -93,10 +93,10 @@ void app_main(void)
 
     bsp_task_create_psram_stack(slow_tick_task, "slow_tick", 3 * 1024, NULL, 2, &s_slow_tick_mem);
 
-    /* JS 引擎验证探针（临时;app_js.h 的 APP_JS_SPIKE 置 0 即不编入。进度 §6.2） */
-#if APP_JS_SPIKE
-    app_js_spike_start();
-#endif
+    /* JS 脚本运行时（接口见 设计/JS运行时与脚本接口.md;脚本缺失或出错只降级,不阻塞开机） */
+    if (app_js_init() != ESP_OK) {
+        ESP_LOGE(TAG, "app_js init failed, scripts disabled");
+    }
 
     ESP_LOGI(TAG, "LocalLife running");
 }

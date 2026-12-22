@@ -31,6 +31,9 @@ esp_err_t app_storage_file_write(const char *path, const void *data, size_t len)
 esp_err_t app_storage_file_read(const char *path, void *out, size_t *len);
 esp_err_t app_storage_file_delete(const char *path);
 esp_err_t app_storage_file_size(const char *path, size_t *size);
+/* 建目录（如 "/store/js"）:只建一层,父目录必须已存在;已是目录视为成功。
+ * file_write 不会自动建父目录,写新目录下的文件前要先调它（2026-12-22）。 */
+esp_err_t app_storage_dir_create(const char *path);
 
 /* 以下接口仅供任务上下文调用，禁止在 ISR 中使用。
  * 调用方不得自行调用 nvs_*：实际 Flash 操作统一由 storage_task 执行。

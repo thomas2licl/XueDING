@@ -1,0 +1,40 @@
+﻿# 串口抓日志工具（2026-12-22）：打开 COM 口读 N 秒，原样落到文件。
+#
+#   不碰 DTR / RTS，所以打开串口不会复位板子；要看开机日志，先另行复位
+#   （esptool.py --chip esp32s3 -p COM9 --before default_reset --after hard_reset run），
+#   复位时串口不能被本脚本占着。复位后 USB 重新枚举，头 1~2 秒的日志会丢。
+#
+# 用法（Git Bash 里，在工程根目录）：
+#   powershell -NoProfile -ExecutionPolicy Bypass -File tools\serial_capture.ps1 -Seconds 30 -Out build\cap.txt
+# 参数：-Port 串口号（默认 COM9，本板）；-Seconds 抓多少秒；-Out 输出文件（相对路径按当前目录算）。
+# 注意：日志按 UTF-8 解码、按 UTF-8 落盘，中文正常显示；读之前先核 App version 行（PROJECT_MEMORY #77）。
+param(
+    [string]$Port = "COM9",
+    [int]$Seconds = 30,
+    [string]$Out = "build\cap.txt"
+)
+
+$sp = New-Object System.IO.Ports.SerialPort $Port, 115200, ([System.IO.Ports.Parity]::None), 8, ([System.IO.Ports.StopBits]::One)
+$sp.DtrEnable = $false
+$sp.RtsEnable = $false
+$sp.Encoding = [System.Text.Encoding]::UTF8
+$sb = New-Object System.Text.StringBuilder
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+try {
+    $sp.Open()
+    while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
+        try {
+            $s = $sp.ReadExisting()
+            if ($s.Length -gt 0) { [void]$sb.Append($s) }
+        } catch {}
+        Start-Sleep -Milliseconds 40
+    }
+} finally {
+    if ($sp.IsOpen) { $sp.Close() }
+}
+if ([System.IO.Path]::IsPathRooted($Out)) { $full = $Out } else { $full = Join-Path (Get-Location).Path $Out }
+$dir = Split-Path -Parent $full
+if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+[System.IO.File]::WriteAllText($full, $sb.ToString(), (New-Object System.Text.UTF8Encoding $false))
+Write-Output ("captured {0} chars in {1} s -> {2}" -f $sb.Length, $Seconds, $Out)
+

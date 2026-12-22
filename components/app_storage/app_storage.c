@@ -9,6 +9,7 @@
 
 #include <stdbool.h>
 #include <string.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -46,6 +47,7 @@ typedef enum {
     STORAGE_OP_FS_READ,         /* 整文件读出 */
     STORAGE_OP_FS_DELETE,
     STORAGE_OP_FS_SIZE,         /* 查文件大小（不存在返回 ESP_ERR_NOT_FOUND） */
+    STORAGE_OP_FS_MKDIR,        /* 建目录（已是目录视为成功） */
 } storage_op_t;
 
 typedef struct {
@@ -206,6 +208,16 @@ static void storage_execute_fs(storage_request_t *req)
         }
         break;
     }
+    case STORAGE_OP_FS_MKDIR: {
+        if (mkdir(req->path, 0755) == 0) {
+            err = ESP_OK;
+            break;
+        }
+        struct stat st;   /* 已存在:得是目录才算成功 */
+        err = (errno == EEXIST && stat(req->path, &st) == 0 && S_ISDIR(st.st_mode))
+              ? ESP_OK : ESP_FAIL;
+        break;
+    }
     default:
         err = ESP_ERR_INVALID_ARG;
         break;
@@ -304,6 +316,7 @@ static void storage_task(void *arg)
         case STORAGE_OP_FS_READ:
         case STORAGE_OP_FS_DELETE:
         case STORAGE_OP_FS_SIZE:
+        case STORAGE_OP_FS_MKDIR:
             if (s_fs_ready) storage_execute_fs(req);
             else req->result = ESP_ERR_INVALID_STATE;
             break;
@@ -605,6 +618,17 @@ esp_err_t app_storage_file_size(const char *path, size_t *size)
     xSemaphoreGive(s_state_lock);
     storage_request_free(req);
     return err;
+}
+
+esp_err_t app_storage_dir_create(const char *path)
+{
+    esp_err_t err = storage_fs_validate_path(path);
+    if (err != ESP_OK) return err;
+
+    storage_request_t *req = storage_fs_request_alloc(STORAGE_OP_FS_MKDIR,
+                                                      path, 0, true);
+    if (req == NULL) return ESP_ERR_NO_MEM;
+    return storage_fs_submit(req);
 }
 
 esp_err_t app_storage_init(void)
