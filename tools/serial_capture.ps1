@@ -2,7 +2,8 @@
 #
 #   不碰 DTR / RTS，所以打开串口不会复位板子；要看开机日志，先另行复位
 #   （esptool.py --chip esp32s3 -p COM9 --before default_reset --after hard_reset run），
-#   复位时串口不能被本脚本占着。复位后 USB 重新枚举，头 1~2 秒的日志会丢。
+#   复位时串口不能被本脚本占着。复位后 USB 重新枚举，头 1~2 秒的日志会丢
+#   （口子没回来时本脚本最多等 10 秒再开，2026-12-23）。
 #
 # 用法（Git Bash 里，在工程根目录）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools\serial_capture.ps1 -Seconds 30 -Out build\cap.txt
@@ -24,9 +25,13 @@ $buf = New-Object byte[] 4096
 $chars = New-Object char[] 8192
 $sb = New-Object System.Text.StringBuilder
 $total = 0
+$opened = $false
+for ($i = 0; $i -lt 40 -and -not $opened; $i++) {
+    try { $sp.Open(); $opened = $true } catch { Start-Sleep -Milliseconds 250 }
+}
+if (-not $opened) { Write-Error ("cannot open {0} (waited 10 s)" -f $Port); exit 1 }
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 try {
-    $sp.Open()
     while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
         try {
             $n = $sp.Read($buf, 0, $buf.Length)

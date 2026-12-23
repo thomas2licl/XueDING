@@ -5,7 +5,7 @@
  *   别的任务 只能调 app_js_post() 往作业队列投一条把 js 任务叫醒——不许直接碰引擎。
  *   显示任务 ui.* 的操作由 app_js_ui 入队,LVGL 定时器在显示任务里按帧应用（PROJECT_MEMORY #102）。
  * 脚本:先找 /store/js/main.js,没有就跑固件内嵌的 scripts/main.js。
- * 护栏:引擎堆上限、JS 调用深度上限、单次最长运行时间（超了被中断,只丢这一次回调）。
+ * 护栏:引擎堆上限、JS 栈上限（递归深度与源码里表达式的嵌套深度都算在内,PROJECT_MEMORY #113）、单次最长运行时间（超了被中断,只丢这一次回调）。
  * 纪律（bsp_task.h）:本任务栈在 PSRAM,不得调任何走 flash 驱动的 API——存储一律经 app_storage,取网页在独立任务。
  *
  * 本文件还提供原生接口 console.* 与 sys.*:
@@ -39,9 +39,15 @@
 static const char *TAG = "app_js";
 
 /* ---- 参数 ---- */
-#define JS_TASK_STACK          (16 * 1024)    /* 探针实测最多用 6.4KB */
+/* 任务栈与 JS 栈上限（2026-12-23 放大,PROJECT_MEMORY #113）:QuickJS 解析嵌套表达式走的是 C 栈递归
+ * （每读一个 token 查一次栈）,所以 JS 栈上限同时管着"表达式能套多深"和"递归能走多深"。
+ * 原先 16KB / 10KB 时实测:括号只能套 5 层、函数里套函数只有 2 层、递归只有 22 层——
+ * "函数里返回数组、数组里再放回调"这种常见写法一加载就栈溢出。栈在 PSRAM,放大不占内部 RAM;
+ * 任务栈比 JS 栈上限多出的部分,留给深层调用时原生函数与日志的余量。
+ * 实际用到多深看日志 "js stack: … used at the deepest point" */
+#define JS_TASK_STACK          (96 * 1024)
 #define JS_TASK_PRIO           1              /* 必须低于全部业务任务（PROJECT_MEMORY #101） */
-#define JS_ENGINE_STACK_BYTES  (10 * 1024)    /* JS 调用深度上限,须小于任务栈 */
+#define JS_ENGINE_STACK_BYTES  (64 * 1024)
 #define JS_HEAP_LIMIT_BYTES    (256 * 1024)   /* 引擎堆上限（在 PSRAM 里）;超了脚本收到 out of memory */
 #define JS_MAX_RUN_MS          1000           /* 单次脚本 / 回调最长跑多久 */
 #define JS_IDLE_GC_MS          20000          /* 空闲这么久做一次垃圾回收 */
@@ -90,6 +96,7 @@ static int64_t s_slice_start_us;
 static int64_t s_last_yield_us;
 static uint32_t s_dropped;
 static uint32_t s_dropped_logged;
+static unsigned s_stack_free_low = UINT32_MAX;   /* js 任务栈"最少剩多少"的最低纪录,只往下走 */
 static bool s_inited;
 static bsp_task_psram_mem_t s_task_mem;
 
@@ -635,6 +642,18 @@ static void drain_promise_jobs(void)
         log_exception(ctx1);
 }
 
+/* js 任务栈用到过多深:开机后第一次空闲打一行,之后只在比上次记的更深 1KB 以上时再打 */
+static void log_stack_hwm(void)
+{
+    unsigned free_bytes = (unsigned)uxTaskGetStackHighWaterMark(NULL);   /* ESP-IDF 这里返回的是字节数 */
+
+    if (free_bytes + 1024 < s_stack_free_low) {
+        s_stack_free_low = free_bytes;
+        ESP_LOGI(TAG, "js stack: %u B used at the deepest point (task stack %u B)",
+                 (unsigned)JS_TASK_STACK - free_bytes, (unsigned)JS_TASK_STACK);
+    }
+}
+
 static void js_task(void *arg)
 {
     js_job_t job;
@@ -651,7 +670,7 @@ static void js_task(void *arg)
         vTaskDelete(NULL);
         return;
     }
-    /* 默认上限 1MB,远大于任务栈——深递归会在越界检查生效前冲破栈,必须压到任务栈以内 */
+    /* 引擎默认上限远大于任务栈——深递归、套得深的表达式会在越界检查生效前冲破栈,必须压到任务栈以内（#113） */
     JS_SetMaxStackSize(s_rt, JS_ENGINE_STACK_BYTES);
     JS_SetMemoryLimit(s_rt, JS_HEAP_LIMIT_BYTES);
     JS_SetInterruptHandler(s_rt, js_interrupt, NULL);
@@ -685,6 +704,7 @@ static void js_task(void *arg)
     for (;;) {
         if (xQueueReceive(s_job_q, &job, pdMS_TO_TICKS(JS_IDLE_GC_MS)) != pdTRUE) {
             JS_RunGC(s_rt);   /* 空闲:收一遍循环引用 */
+            log_stack_hwm();
             if (s_dropped != s_dropped_logged) {
                 ESP_LOGW(TAG, "%u jobs dropped (queue full) so far", (unsigned)s_dropped);
                 s_dropped_logged = s_dropped;

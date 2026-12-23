@@ -52,6 +52,14 @@ CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=2048
 CONFIG_LWIP_MAX_SOCKETS=4
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
 
+# mbedTLS（HTTPS 取网页）的内存分配走 PSRAM（2026-12-23,用户"把 HTTPS 移到 PSRAM"）。IDF 默认全落内部 RAM:
+# 一个 HTTPS 连着时占约 47KB 内部 RAM,其中约 32KB 是 mbedTLS 的（收 16KB + 发 4KB 固定缓冲、对端证书、握手临时量）;
+# 改道后这部分进 PSRAM,一个 HTTPS 只剩取网页任务栈与 HTTP 客户端那十几 KB。
+# 没有内部回退:PSRAM 不够时 TLS 直接失败（不是回退到内部 RAM）。
+# 代价:TLS 密钥落在没加密的 PSRAM（本工程没开 flash 加密）——只用来取公开数据（天气之类）;
+# 加解密走 PSRAM 理论上略慢,实测整次请求的耗时看不出差别（2026-12-23 两版固件对比,见 DEVELOPMENT_PROGRESS §6.9 十九）。
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+
 # §6.9 省内存①:关掉工程用不到的 7 个 LVGL 软件混合颜色格式（全工程屏幕/图片/画布/字体只用 RGB565;
 # 保留 RGB565〔屏幕〕/ARGB8888〔透明与变换中间层〕/RGB565A8〔图片旋转缩放〕/A8〔阴影模糊〕四个有明确用途的,
 # IRAM 约省 62KB,2026-12-01 上板验收。将来引入新素材类型时须同步检查对应格式开关——见进度 §6.9）

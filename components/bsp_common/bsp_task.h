@@ -7,7 +7,12 @@
  * 硬约束:栈在 PSRAM 的任务**不得调用任何会走到 flash 驱动的 API**（NVS/分区/文件系统,读也不行）——
  * 写 flash 期间两核缓存关闭,PSRAM 不可访问,会触发 cache 访问异常。读写设置请经 app_storage
  * （内部 RAM 栈的 storage_task）;ESP_LOG 走 UART 不写 flash,可用。
- * 另:任务须定期让出 CPU（满负荷占核超 5s 会触发任务看门狗告警）。 */
+ * 另:任务须定期让出 CPU（满负荷占核超 5s 会触发任务看门狗告警）。
+ *
+ * 不适用的一类任务:用完要自删的短命任务——本辅助件只管建、没有删除回收接口（xTaskCreateStatic 的栈,
+ * idle 任务不会回收）。那种任务用 IDF 的 xTaskCreateWithCaps()（栈按内存能力分配,TCB 仍在内部 RAM）,
+ * 并让别的任务调 vTaskDeleteWithCaps() 来删:自删版本 vTaskDeleteWithCaps(NULL) 每次要另起一个临时任务收尸,
+ * 失败还会 abort。样例见 components/app_js/app_js_net.c 的取网页任务（2026-12-23）。 */
 
 #pragma once
 
