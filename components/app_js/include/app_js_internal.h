@@ -49,8 +49,12 @@ bool app_js_ui_register(JSContext *ctx);
 bool app_js_net_register(JSContext *ctx);
 bool app_js_store_register(JSContext *ctx);
 
-/* 界面这边要在显示任务里按帧应用:核心在起任务前调它建队列 / 容器 / 定时器 */
+/* 界面这边要在显示任务里按帧应用:核心在起任务前调它建队列 / 容器 / 定时器
+ * （根容器挂在天气页上,app_ui_js_host——整页 640×172） */
 esp_err_t app_js_ui_start(void);
+
+/* 脚本没跑起来时在内容区中间放一行提示（js 任务里调） */
+void app_js_ui_notice(const char *text);
 
 /* 取网页结束的收尾（JS 任务里调,由核心在处理 APP_JS_JOB_FETCH 时转过来） */
 void app_js_net_fetch_done(int idx);

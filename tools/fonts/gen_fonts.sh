@@ -44,4 +44,16 @@ npx lv_font_conv --font NotoSansSC-Regular.otf --size 160 --bpp 4 \
   --symbols " 0123456789:" --format lvgl --lv-font-name noto_num_160 --no-compress \
   -o ../../components/app_ui/fonts/font_noto_num_160.c
 
+# 图标字库 ×3（2026-12-23,天气页用）:天气类 26 个字形,取自 LVGL 自带的 FontAwesome 5（就是上面那份 woff,
+# 实际是未压缩的 TrueType;它没有 cloud-moon f6c1）。三个字号只是 --size / --lv-font-name / -o 不同。
+# 码位与长相的对照用 glyph_preview.py 逐个核过;名字表在 components/app_js/app_js_ui.c 的 k_icons。
+# 本机执行方式同上（便携 node,绝对路径调 node.exe + lv_font_conv.js）。要加减图标:改下面的码位表,
+# 重新生成三个文件,并同步 app_js_ui.c 的 k_icons 与 tools/ui_preview/page_preview.js 的图标表。
+ICONS="0xF185,0xF186,0xF6C4,0xF0C2,0xF73D,0xF740,0xF743,0xF2DC,0xF75F,0xF0E7,0xF72E,0xF043,0xF73B,0xF0E9,0xF2C9,0xF3C5,0xF75B,0xF753,0xF773,0xF06D,0xF769,0xF76B,0xF017,0xF071,0xF124,0xF7AD"
+for SZ in 16 24 48; do
+  npx lv_font_conv --font "$FAW" --size $SZ --bpp 4 --range "$ICONS" \
+    --format lvgl --lv-font-name ll_icon_$SZ --no-compress \
+    -o ../../components/app_ui/fonts/font_icon_$SZ.c
+done
+
 echo done

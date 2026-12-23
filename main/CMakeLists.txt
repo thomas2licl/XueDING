@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c"
+    SRCS "main.c" "snapshot.c"
     INCLUDE_DIRS "."
     REQUIRES
         bsp_common bsp_exio bsp_lcd i2c_bsp

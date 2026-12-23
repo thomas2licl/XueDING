@@ -14,7 +14,7 @@ LV_FONT_DECLARE(noto_sans_sc_24);
 
 static const char *TAG = "app_ui_nav";
 
-/* 视觉规范（XueDING 交互规范 V1.1 §三） */
+/* 视觉规范（XueDING 交互规范 §三;色值与 ui_style.h 同源） */
 #define COL_BG_PAGE     0x080A0E     /* 主背景 */
 #define COL_BRAND       0x3988E8     /* 品牌蓝（选中） */
 #define COL_DIM         0xA0A9B6     /* 次级文字 */

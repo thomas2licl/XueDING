@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-/* UI 视觉规范共享定义（XueDING 交互规范 V1.1 §三,所有页面统一引用）
+/* UI 视觉规范共享定义（XueDING 交互规范 §三,版本号见那份文档;所有页面统一引用）
  * 2026-11-19 起逐页对齐设计稿;改色值只改这里。 */
 
 /* ---- 配色（交互规范 §3.1 基础色彩） ---- */
@@ -26,6 +26,13 @@ extern "C" {
 LV_FONT_DECLARE(noto_sans_sc_16);
 LV_FONT_DECLARE(noto_sans_sc_24);
 LV_FONT_DECLARE(noto_num_64);
+
+/* ---- 图标字库（2026-12-23,天气页用;fonts/font_icon_16/24/48.c）----
+ * 取自 LVGL 自带的 FontAwesome 5,挑了天气类 26 个字形;单色,颜色跟 label 的文字色走。
+ * 目前只给 JS 的 ui.icon 用,名字表在 components/app_js/app_js_ui.c。再生成见 tools/fonts/README.md */
+LV_FONT_DECLARE(ll_icon_16);
+LV_FONT_DECLARE(ll_icon_24);
+LV_FONT_DECLARE(ll_icon_48);
 
 /* ---- 布局常量（交互规范 §2.1） ---- */
 #define UI_MARGIN_X    12           /* 左右安全边距 */

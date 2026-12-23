@@ -30,6 +30,8 @@
 #include "app_ui.h"
 #include "app_js.h"
 
+#include "snapshot.h"
+
 static const char *TAG = "main";
 
 /* ---- slow_tick 调度任务（2026-11-21 任务合并:clock/alarm/hourglass/power 四个
@@ -85,7 +87,7 @@ void app_main(void)
     ESP_ERROR_CHECK(app_motion_init());
     ESP_ERROR_CHECK(app_timer_init());
 
-    /* UI（持锁创建验证页） */
+    /* UI（持锁建整套界面：六页 + 夜间层 / 小夜灯白层 / 响铃横幅） */
     if (bsp_lcd_lock(-1)) {
         app_ui_init();
         bsp_lcd_unlock();
@@ -97,6 +99,9 @@ void app_main(void)
     if (app_js_init() != ESP_OK) {
         ESP_LOGE(TAG, "app_js init failed, scripts disabled");
     }
+
+    /* 开发工具:截图固件（默认关,开关在 snapshot.c 的 SNAP_PAGE） */
+    app_snapshot_start();
 
     ESP_LOGI(TAG, "LocalLife running");
 }

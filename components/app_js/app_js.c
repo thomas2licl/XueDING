@@ -691,6 +691,7 @@ static void js_task(void *arg)
     if (JS_IsException(ret)) {
         ESP_LOGE(TAG, "script (%s) failed to run", src);
         log_exception(s_ctx);
+        app_js_ui_notice("脚本出错，详细原因看开机日志");   /* 否则天气页内容区一片空白,看不出是哪一环没起来 */
     } else {
         JS_ComputeMemoryUsage(s_rt, &mu);
         ESP_LOGI(TAG, "ready: script %s (%u B), engine heap %d B in %d blocks",

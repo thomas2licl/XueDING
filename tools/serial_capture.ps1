@@ -20,6 +20,7 @@ $sp = New-Object System.IO.Ports.SerialPort $Port, 115200, ([System.IO.Ports.Par
 $sp.DtrEnable = $false
 $sp.RtsEnable = $false
 $sp.ReadTimeout = 200
+$sp.ReadBufferSize = 1048576   # 截图固件连吐近 30 秒数据（一帧实测约 28 秒）时不丢字节（默认缓冲太小）
 $dec = ([System.Text.Encoding]::UTF8).GetDecoder()
 $buf = New-Object byte[] 4096
 $chars = New-Object char[] 8192

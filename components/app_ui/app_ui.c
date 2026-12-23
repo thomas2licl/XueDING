@@ -1,4 +1,4 @@
-/* app_ui — UI 总装：主页 v2（三槽卡片）+ 夜间模式整屏层 + 全局叠加层 + 事件订阅
+/* app_ui — UI 总装：主页 v2（三槽卡片）+ 天气页（内容区交给 JS 脚本）+ 夜间模式整屏层 + 全局叠加层 + 事件订阅
  *
  * 夜间模式（U12,2026-12-07 用户定稿）= 一个盖在当前界面上的深色页,不是给每页换配色:
  *   不管底下停在哪一页,进入夜间（app_power:时段内 30s 无触摸自动进入,开机起算;或电源键短按手动
@@ -28,6 +28,7 @@
 #include "ui_home_cards.h"
 #include "ui_page_hourglass.h"
 #include "ui_page_settings.h"
+#include "ui_style.h"
 
 /* ============ 开机图（2026-11-19 素材已接入）============
  * 素材 2048×768 PNG → 640×172 RGB565 小端（转换脚本处理,见 boot_logo.c 注释）,
@@ -38,7 +39,8 @@ extern const lv_image_dsc_t boot_logo_dsc;
 #define BOOT_LOGO_SHOW_MS   3000
 
 /* ---- 中文字体（U2,fonts/ 目录,lv_font_conv 生成,再生成方法见 tools/fonts/）----
- * noto_sans_sc_16/24：GB2312 一级 3755 字+UI 符号（覆盖天气描述/语音识别任意中文）
+ * noto_sans_sc_16/24：GB2312 一级 3755 字+UI 符号（二级字和生僻字没有;脚本 / 界面里写中文文案前先核字库,
+ *   核法见 tools/fonts/README.md;语音识别结果里的生僻字同理会画成方框）
  * noto_num_64：64px 数字等宽（adv_w 全 568,时间跳动不抖;仅 0-9 : % - +）
  * noto_num_160：夜间层时间用（U12,2026-12-07）——行高 122,数字墨迹 ~75×120,居中占 172 屏高的 70%;
  *   仅 0-9 : 空格;冒号(adv 44.5)与空格(adv 35.8)宽度不同,所以时/冒号/分拆三个定宽标签各自对齐,秒闪烁不抖。
@@ -579,16 +581,53 @@ static void night_layer_create(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 一级页面表（UI 跟踪 §1 顺序;2026-12-03 两改:闹钟迁入设置页 U7 → 8 页,
- * 取消夜灯页 U6 → 7 页;2026-12-14 声音迁入设置→声音面板 → 6 页,将来做白噪音再加回。占位页随 U8~U11 逐页替换） */
+/* 天气页（U8,2026-12-23）:整页交给 JS 脚本
+ *   第一版是"C 画左上'天气'标题 + 标题下面 640×138 的内容区";同日第三版用户看实物后嫌标题多余、
+ *   要整页放开 → 标题去掉,内容区放大到整页 640×172（版式全由脚本画;第三版是用户从草图 A / B 里挑的 A）;
+ *   同日第四版用户看真机嫌左下太挤 → 只改脚本简化版式（地名 / 当前温度 + 图标 / 湿度,旁边竖着 最高 /
+ *   天气现象 / 最低,右 = 未来 5 个小时 48px 图标）,C 这边没再动。
+ *   内容区是 app_js 的地盘——脚本运行时开机时把根容器挂进来（app_ui_js_host）;脚本顶层抛异常时这块
+ *   是空的,运行时会在里面放一行提示;运行时根本没起来（app_js_init 失败）时也是空的,只有开机日志。
+ *   没有页名的一级页:页表里的 name 只作标识;横滑导航、页点仍归 app_ui_nav。 */
 /* ------------------------------------------------------------------ */
-static lv_obj_t *ph_weather(void)  { return app_ui_nav_placeholder("天气",  LV_SYMBOL_GPS); }
+_Static_assert(APP_UI_JS_HOST_W == 640 && APP_UI_JS_HOST_H == 172, "content area must fill the whole page");
+
+static lv_obj_t *s_js_host;                 /* 天气页内容区（脚本根容器的挂载点）= 整页 */
+
+static lv_obj_t *weather_create(void)
+{
+    lv_obj_t *scr = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(scr, lv_color_hex(UI_COL_BG), 0);
+    lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_js_host = lv_obj_create(scr);
+    lv_obj_set_size(s_js_host, APP_UI_JS_HOST_W, APP_UI_JS_HOST_H);
+    lv_obj_set_pos(s_js_host, 0, 0);
+    lv_obj_set_style_bg_opa(s_js_host, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_js_host, 0, 0);
+    lv_obj_set_style_radius(s_js_host, 0, 0);
+    lv_obj_set_style_pad_all(s_js_host, 0, 0);
+    /* 不可点、不可滚:停在本页时横滑翻页照常,内容区不截触摸（脚本放的控件也都不响应点击） */
+    lv_obj_clear_flag(s_js_host, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    return scr;
+}
+
+lv_obj_t *app_ui_js_host(void)
+{
+    return s_js_host;
+}
+
+/* ------------------------------------------------------------------ */
+/* 一级页面表（UI 跟踪 §1 顺序;2026-12-03 两改:闹钟迁入设置页 U7 → 8 页,
+ * 取消夜灯页 U6 → 7 页;2026-12-14 声音迁入设置→声音面板 → 6 页,将来做白噪音再加回。
+ * 2026-12-23 天气页换成真页面（整页交给 JS 脚本,页面上没有标题）;其余占位页随对应任务逐页替换） */
+/* ------------------------------------------------------------------ */
 static lv_obj_t *ph_reminders(void){ return app_ui_nav_placeholder("提醒",   LV_SYMBOL_LIST); }
 static lv_obj_t *ph_photos(void)   { return app_ui_nav_placeholder("相册",   LV_SYMBOL_IMAGE); }
 
 static const ui_page_def_t k_pages[UI_PAGE_COUNT] = {
     { .name = "主页",  .create = home_v2_create, .on_show = home_v2_on_show, .on_hide = home_v2_on_hide },
-    { .name = "天气",  .create = ph_weather },
+    { .name = "天气",  .create = weather_create },   /* 2026-12-23 U8:整页交给 JS 脚本,name 只作标识、不画出来 */
     { .name = "沙漏",  .create = ui_hourglass_create, .on_show = ui_hourglass_on_show, .on_hide = ui_hourglass_on_hide },   /* 2026-12-03 闹钟迁入设置后升为第 3 页,UI_PAGE_IDX_HOURGLASS=2 不变 */
     { .name = "相册",  .create = ph_photos },
     { .name = "提醒",  .create = ph_reminders },
