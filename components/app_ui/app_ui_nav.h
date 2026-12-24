@@ -62,7 +62,7 @@ void app_ui_nav_goto(int idx, bool animate);
 /* ---- 二级页面（页面栈,最深一级;需求 §四:两级导航）----
  * 二级页由功能页创建并持有（常驻,不销毁）;页面自身须提供左上返回按钮调 pop,
  * nav 层补充"起点在左边缘(≤UI_NAV_EDGE_PX)的右滑=返回"手势。
- * 起点计算:当前点 - gesture_sum（该值每次按下清零,lv_indev.c indev_proc_release）。 */
+ * 起点计算:PRESSED 事件里记下的按下点（LVGL9 的 lv_indev_t 已私有化,拿不到 gesture_sum;见 app_ui_nav.c 的 touch_cb）。 */
 #define UI_NAV_EDGE_PX  40      /* 左边缘手势判定区宽度 */
 
 void app_ui_nav_push(lv_obj_t *scr);   /* 进入二级页（从右滑入,一级页触发 on_hide） */
@@ -74,7 +74,8 @@ lv_obj_t *app_ui_nav_placeholder(const char *name, const char *symbol);
 
 /* ---- 竖向手势转发（U3b 主页三槽卡片）----
  * 上下方向手势默认忽略;页面可注册本回调接管（如主页卡片上下滑切换）。
- * 应在 on_show 注册、on_hide 注销;start_x=按下起点 x（槽位判定用）。 */
+ * 应在 on_show 注册、on_hide 注销;start_x=按下起点 x（槽位判定用）。
+ * 2026-12-24 起天气页也注册它:回调里发 LL_EV_SWIPE 给脚本（设计/设备管理页设计.md §5）。 */
 void app_ui_nav_set_vertical_cb(void (*cb)(lv_dir_t dir, int32_t start_x));
 
 #ifdef __cplusplus

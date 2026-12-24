@@ -30,6 +30,8 @@ void app_js_cb_release(app_js_cb_t *cb);
 #define APP_JS_JOB_EVENT        2   /* 系统事件:调 slot 槽的回调,载荷转成数字参数 */
 #define APP_JS_JOB_TIMER        3   /* 定时器:载荷 = { 定时器下标, 代次 } */
 #define APP_JS_JOB_FETCH        4   /* 取网页结束:载荷 = 请求槽下标 */
+#define APP_JS_JOB_EVENT_STR    5   /* 系统事件、载荷是字符串（如存储里改了的键名）:调 slot 槽的回调,载荷转成一个字符串参数 */
+#define APP_JS_JOB_SWIPE        6   /* 页面上下滑手势（LL_EV_SWIPE 的 4 字节载荷）:调 slot 槽的回调,载荷转成一个对象 {dir, scr, x} */
 
 typedef struct {
     uint8_t type;

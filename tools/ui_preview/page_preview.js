@@ -3,8 +3,9 @@
 // 不用每调一次版式就烧一回板子——先在这里看个大概,真机再定细节。
 //
 // 用法（任意目录;用 PATH 里的 node 或 tools/fonts/.tools 里的便携 node 都行）:
-//   node tools/ui_preview/page_preview.js <脚本.js> <out.png> [主数据.json 今日数据.json] [--scale N]
-// 不给数据文件就用 samples/ 里存的真实样本（2026-12-23 杭州,Open-Meteo 实况）。默认放大 2 倍输出。
+//   node tools/ui_preview/page_preview.js <脚本.js> <out.png> [主数据.json 5天数据.json] [--scale N] [--days]
+// 不给数据文件就用 samples/ 里存的真实样本（主数据 2026-12-23 杭州,未来 5 天 2026-12-24 杭州,Open-Meteo 实况）。
+// 默认放大 2 倍输出。加 --days = 跑完以后在右栏"滑一下",画的是切到"未来 5 天"之后的样子（2026-12-24）。
 //
 // 做的事:拿假的 ui / net / sys / store / console 把脚本跑一遍,取网页的回调用样本数据立刻触发,
 // 再按 C 侧同一套规则画出来——字库位图（4bpp 不压缩,连续半字节流）,每个字按 (adv_w + 8) >> 4 取整步进
@@ -23,10 +24,11 @@ const W = 640, H = 172;
 const argv = process.argv.slice(2);
 const scaleAt = argv.indexOf('--scale');
 const SCALE = scaleAt >= 0 ? Number(argv[scaleAt + 1]) || 2 : 2;
-const pos = argv.filter((a, i) => a !== '--scale' && !(scaleAt >= 0 && i === scaleAt + 1));
+const DAYS = argv.includes('--days');     // 跑完在右栏滑一下 → 画"未来 5 天"
+const pos = argv.filter((a, i) => a !== '--scale' && a !== '--days' && !(scaleAt >= 0 && i === scaleAt + 1));
 const [scriptPath, outPath, mainData, dayData] = pos;
 if (!scriptPath || !outPath) {
-    console.log('usage: node page_preview.js <script.js> <out.png> [main.json day.json] [--scale N]');
+    console.log('usage: node page_preview.js <script.js> <out.png> [main.json day.json] [--scale N] [--days]');
     process.exit(1);
 }
 
@@ -70,8 +72,8 @@ const PALETTE = { bg: 0x080A0E, panel: 0x111722, fg: 0xF3F5F7, dim: 0xA0A9B6, we
                   sky: 0x65A8FF, green: 0x42C98A, orange: 0xF2A64A, red: 0xF06464 };
 
 // ---- 用假的运行时跑脚本;返回控件表和脚本打的日志 ----
-function runScript(file, samples) {
-    const objs = new Map(), fetches = [], logs = [];
+function runScript(file, samples, swipe) {
+    const objs = new Map(), fetches = [], logs = [], handlers = {};
     let next = 1;
     const colorOf = (v, dflt) => v === undefined ? dflt : (typeof v === 'string' ? PALETTE[v] : (v & 0xFFFFFF));
     const create = (kind, o) => {
@@ -98,18 +100,20 @@ function runScript(file, samples) {
         ui,
         net: { state: () => 2, info: () => ({ state: 2, ssid: 'preview', rssi: -50, ip: '192.168.1.2' }),
                fetch: (url, cb) => { fetches.push({ url, cb }); return true; } },
-        sys: { on: () => true, setTimeout: () => 1, setInterval: () => 1, clearTimeout: () => true, clearInterval: () => true, heapUsed: () => 0 },
+        // sys.on 只记下回调:取完样本以后按 --days 决定要不要在右栏"滑一下"（别的事件预览里不触发）
+        sys: { on: (name, cb) => { handlers[name] = cb; return true; }, setTimeout: () => 1, setInterval: () => 1, clearTimeout: () => true, clearInterval: () => true, heapUsed: () => 0 },
         store: { get: () => null, set: () => true, del: () => true },
         console: { log: (...a) => logs.push(a.join(' ')) },
     };
     sandbox.print = sandbox.console.log;
     vm.runInNewContext(fs.readFileSync(file, 'utf8'), sandbox, { filename: path.basename(file) });
-    // 脚本跑完:每个取网页请求按网址挑样本（带 hourly= 的是主数据,带 daily= 的是今日与昨日）,立刻回调;
+    // 脚本跑完:每个取网页请求按网址挑样本（带 hourly= 的是主数据,带 daily= 的是未来 5 天）,立刻回调;
     // 别的网址一律当 404——脚本改了取数网址、样本没跟上时,预览里会直接露出来
     for (const f of fetches) {
         const sample = /hourly=/.test(f.url) ? samples.main : (/daily=/.test(f.url) ? samples.day : null);
         f.cb(sample ? null : 'http 404', sample ? JSON.stringify(sample) : null);
     }
+    if (swipe && handlers.swipe) handlers.swipe({ dir: 'up', x: 400, scr: 0 });   // 和 C 侧给的参数一个样子
     return { objs, logs };
 }
 
@@ -184,7 +188,7 @@ const samples = {
 };
 const textFonts = { 16: parseFont('font_noto_sc_16.c'), 24: parseFont('font_noto_sc_24.c'), 64: parseFont('font_noto_num_64.c') };
 const iconFonts = { 16: parseFont('font_icon_16.c'), 24: parseFont('font_icon_24.c'), 48: parseFont('font_icon_48.c') };
-const state = runScript(scriptPath, samples);
+const state = runScript(scriptPath, samples, DAYS);
 writePng(outPath, render(state, textFonts, iconFonts), SCALE);
 for (const l of state.logs) console.log('[js] ' + l);
 console.log(`objects ${state.objs.size} -> ${outPath} (x${SCALE})`);

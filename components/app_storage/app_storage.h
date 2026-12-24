@@ -28,12 +28,22 @@ esp_err_t app_storage_init(void);
  * （调用方缓冲可在 PSRAM）。write 整文件覆盖;read 按容量读回,实际长度写回 *len;
  * delete 删除;size 查询（不存在返回 ESP_ERR_NOT_FOUND）。 */
 esp_err_t app_storage_file_write(const char *path, const void *data, size_t len);
+/* 分块写大文件（2026-12-24,设备管理页上传脚本用）:先 write_begin 建空文件（有同名文件就清空）,
+ * 再一块块 append（每块 ≤ APP_STORAGE_FILE_CHUNK）。每块都同步等 storage_task 写完,
+ * 内部 RAM 只占当前这一块——整块写的 file_write 要在内部 RAM 一次凑齐整份,几十 KB 撞上
+ * 取网页在途会 ESP_ERR_NO_MEM（PROJECT_MEMORY #106）。中途失败由调用方删掉半个文件。 */
+#define APP_STORAGE_FILE_CHUNK   4096
+esp_err_t app_storage_file_write_begin(const char *path);
+esp_err_t app_storage_file_write_append(const char *path, const void *data, size_t len);
 esp_err_t app_storage_file_read(const char *path, void *out, size_t *len);
 esp_err_t app_storage_file_delete(const char *path);
 esp_err_t app_storage_file_size(const char *path, size_t *size);
 /* 建目录（如 "/store/js"）:只建一层,父目录必须已存在;已是目录视为成功。
  * file_write 不会自动建父目录,写新目录下的文件前要先调它（2026-12-22）。 */
 esp_err_t app_storage_dir_create(const char *path);
+/* 文件系统余量（总字节 / 已用字节）。读的是缓存:挂载时取一次,每次写入 / 删除后由 storage_task 刷新——
+ * 所以任意任务都能调,不碰 flash（2026-12-24,设备管理页的状态接口用）;没挂上返回 INVALID_STATE。 */
+esp_err_t app_storage_fs_info(size_t *total, size_t *used);
 
 /* 以下接口仅供任务上下文调用，禁止在 ISR 中使用。
  * 调用方不得自行调用 nvs_*：实际 Flash 操作统一由 storage_task 执行。
@@ -45,7 +55,7 @@ esp_err_t app_storage_nvs_set_blob(const char *ns, const char *key,
 
 /* 异步写：数据在入队前复制，返回 ESP_OK 仅表示成功入队，不代表已落盘。
  * 实际写入结果由 storage_task 记录日志（失败不回报、不重试）。
- * 现役调用方：闹钟单次响完自删（slow_tick 上下文）、声音音量与显示配置、语音灵敏度（界面任务松手/点选时,不宜原地等写完）。
+ * 现役调用方：闹钟单次响完自删（slow_tick 上下文）、声音音量与显示配置、语音灵敏度（界面任务松手/点选时,不宜原地等写完）；脚本 store.set（js 任务,2026-12-22 起）；板上网页服务写地点库 js/locs（httpd 任务,先入队再发 LL_EV_STORE_CHANGED,2026-12-24）。
  * 队列满时入队最多阻塞 APP_STORAGE_NVS_TIMEOUT_MS（与同步接口同一超时）。 */
 esp_err_t app_storage_nvs_set_blob_async(const char *ns, const char *key,
                                          const void *data, size_t len);

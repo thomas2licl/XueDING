@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "lvgl.h"
 
+#include "app_ui_nav.h"
 #include "ui_page_settings.h"
 #include "ui_page_alarms.h"
 #include "ui_panel_display.h"
@@ -75,6 +76,9 @@ static const settings_cat_t k_cats[] = {
     { "网络", ui_network_panel_create,     ui_network_panel_refresh },
     { "声音", ui_sound_panel_create,       ui_sound_panel_refresh },
 };
+/* ui_page_settings.h 里给别的模块报"改了哪一块"用的下标,要和上面这张表的顺序对得上 */
+_Static_assert(UI_SETTINGS_CAT_DISPLAY == 0 && UI_SETTINGS_CAT_ALARM == 2 && UI_SETTINGS_CAT_SOUND == 4,
+               "settings category indexes must match k_cats");
 #define CAT_CNT (sizeof(k_cats) / sizeof(k_cats[0]))
 #define CAT_DEFAULT 0   /* 首次进页:显示（2026-12-03 用户定;原为闹钟） */
 
@@ -230,4 +234,13 @@ void ui_settings_on_show(void)
 {
     /* 从新建闹钟等二级页 pop 回来:当前面板重读数据 */
     if (s_cur_cat >= 0 && k_cats[s_cur_cat].refresh) k_cats[s_cur_cat].refresh();
+}
+
+void ui_settings_external_change(int cat)
+{
+    /* 二级页（新建闹钟 / WiFi 键盘）盖着时不动它底下的面板:pop 回来时 on_show 会刷 */
+    if (app_ui_nav_current() != UI_PAGE_IDX_SETTINGS || app_ui_nav_is_secondary()) return;
+    /* 只刷改了的那一块:正停在别的分类里（比如在网络面板里挑热点）时不去打扰 */
+    if (cat != s_cur_cat) return;
+    if (k_cats[s_cur_cat].refresh) k_cats[s_cur_cat].refresh();
 }

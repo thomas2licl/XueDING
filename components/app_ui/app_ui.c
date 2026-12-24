@@ -617,6 +617,39 @@ lv_obj_t *app_ui_js_host(void)
     return s_js_host;
 }
 
+/* ---- 天气页的上下滑 → 脚本（2026-12-24 第二步）----
+ * 导航层把一级页上的上下滑交给"当前页注册的回调"（app_ui_nav_set_vertical_cb,主页卡片走的是同一条路）。
+ * 这里不直接碰脚本运行时（依赖方向是 app_js → app_ui,反过来调要加钩子）,只往事件总线发一条
+ * LL_EV_SWIPE:app_js 订阅它,在 js 任务里变成脚本的 swipe 事件,参数 {dir: 'up' | 'down', x, scr}。
+ * 左右滑仍归导航层翻页;二级页期间导航层不转发（现状）。
+ * 回调在 LVGL 任务里跑;on_show / on_hide 也可能从事件任务里被调（程序切页）,所以里面只登记函数指针。 */
+typedef struct {
+    uint8_t dir;      /* 1 = 上滑（手指向上,LV_DIR_TOP）/ 2 = 下滑 */
+    uint8_t scr;      /* 第几屏天气（现在只有一屏 = 0） */
+    int16_t x;        /* 按下起点的 x */
+} swipe_msg_t;
+_Static_assert(sizeof(swipe_msg_t) == 4, "swipe payload must be 4 bytes (app_event.h)");
+
+static void weather_on_gesture(lv_dir_t dir, int32_t start_x)
+{
+    swipe_msg_t msg = {
+        .dir = (uint8_t)((dir == LV_DIR_TOP) ? 1 : 2),
+        .scr = (uint8_t)(app_ui_nav_current() - UI_PAGE_IDX_WEATHER),
+        .x = (int16_t)start_x,
+    };
+    app_event_post(LL_EV_SWIPE, &msg, sizeof(msg), 0);
+}
+
+static void weather_on_hide(void)
+{
+    app_ui_nav_set_vertical_cb(NULL);                /* 注销:别的页的上下滑不进脚本 */
+}
+
+static void weather_on_show(void)
+{
+    app_ui_nav_set_vertical_cb(weather_on_gesture);  /* 天气页接管上下滑 */
+}
+
 /* ------------------------------------------------------------------ */
 /* 一级页面表（UI 跟踪 §1 顺序;2026-12-03 两改:闹钟迁入设置页 U7 → 8 页,
  * 取消夜灯页 U6 → 7 页;2026-12-14 声音迁入设置→声音面板 → 6 页,将来做白噪音再加回。
@@ -627,7 +660,7 @@ static lv_obj_t *ph_photos(void)   { return app_ui_nav_placeholder("相册",   L
 
 static const ui_page_def_t k_pages[UI_PAGE_COUNT] = {
     { .name = "主页",  .create = home_v2_create, .on_show = home_v2_on_show, .on_hide = home_v2_on_hide },
-    { .name = "天气",  .create = weather_create },   /* 2026-12-23 U8:整页交给 JS 脚本,name 只作标识、不画出来 */
+    { .name = "天气",  .create = weather_create, .on_show = weather_on_show, .on_hide = weather_on_hide },   /* 2026-12-23 U8:整页交给 JS 脚本,name 只作标识、不画出来;12-24 上下滑转给脚本 */
     { .name = "沙漏",  .create = ui_hourglass_create, .on_show = ui_hourglass_on_show, .on_hide = ui_hourglass_on_hide },   /* 2026-12-03 闹钟迁入设置后升为第 3 页,UI_PAGE_IDX_HOURGLASS=2 不变 */
     { .name = "相册",  .create = ph_photos },
     { .name = "提醒",  .create = ph_reminders },

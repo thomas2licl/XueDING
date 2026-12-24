@@ -45,6 +45,11 @@ int      app_alarm_get_all(ll_alarm_t *out, int max);
 /* 有效闹钟+槽位 id 一起取出（UI 列表用:get_all 压缩空槽,序号≠槽位,
  * update/remove 需要真实槽位 id,否则空洞时改错条目） */
 int      app_alarm_get_with_ids(ll_alarm_t *out, int *ids, int max);
+/* 整份覆盖（2026-12-24,板上网页服务"设备管理页"用）:清掉现有列表,按给定顺序放进前 n 个槽位,
+ * 一次落盘、一次 LL_EV_ALARM_CHANGED。n 可为 0（全删）;参数不合法（n > APP_ALARM_MAX、
+ * 时 / 分 / 重复档越界）返回 -1 且不动现有列表;成功返回 n。
+ * 列表并发:以上接口内部都有一把列表锁,LVGL 任务 / httpd 任务 / slow_tick 可以同时调 */
+int      app_alarm_replace_all(const ll_alarm_t *list, int n);
 /* 下一条会响的闹钟（按 repeat_mode 的周几规则算,今天起 7 天内;返回槽位 id,-1 无）。
  * 主页时钟卡 🔔 行用（2026-12-07）;此前时钟卡自己只比时刻不看周几,周末会显示工作日闹钟 */
 int      app_alarm_next(const bsp_rtc_datetime_t *now, uint8_t *out_hour, uint8_t *out_minute);

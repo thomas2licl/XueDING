@@ -49,7 +49,9 @@ CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
 # 内部保留池 32K→16K + lwip 栈 3072→2048（2026-11-21:WiFi esf 池差 ~20KB,对时场景 DMA 突发需求小）
 CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=16384
 CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=2048
-CONFIG_LWIP_MAX_SOCKETS=4
+# socket 上限 4→10（2026-12-24:板上网页服务"设备管理页"——httpd 自己占 3 个 fd + 会话 2 个 + 天气脚本的 HTTPS;
+# 设计见 设计/设备管理页设计.md §4.1。注意值后面不能写注释,写了这行会被 Kconfig 忽略）
+CONFIG_LWIP_MAX_SOCKETS=10
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=6
 
 # mbedTLS（HTTPS 取网页）的内存分配走 PSRAM（2026-12-23,用户"把 HTTPS 移到 PSRAM"）。IDF 默认全落内部 RAM:

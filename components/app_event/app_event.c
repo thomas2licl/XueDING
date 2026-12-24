@@ -35,6 +35,8 @@ static const char *s_event_names[LL_EV_MAX] = {
     [LL_EV_ORIENTATION]      = "ORIENTATION",
     [LL_EV_GESTURE_STANDUP]  = "GESTURE_STANDUP",
     [LL_EV_GESTURE_SHAKE]    = "GESTURE_SHAKE",
+    [LL_EV_SWIPE]            = "SWIPE",
+    [LL_EV_STORE_CHANGED]    = "STORE_CHANGED",
 };
 
 esp_err_t app_event_init(void)

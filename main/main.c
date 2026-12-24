@@ -29,6 +29,7 @@
 #include "app_timer.h"
 #include "app_ui.h"
 #include "app_js.h"
+#include "app_web.h"
 
 #include "snapshot.h"
 
@@ -98,6 +99,12 @@ void app_main(void)
     /* JS 脚本运行时（接口见 设计/JS运行时与脚本接口.md;脚本缺失或出错只降级,不阻塞开机） */
     if (app_js_init() != ESP_OK) {
         ESP_LOGE(TAG, "app_js init failed, scripts disabled");
+    }
+
+    /* 板上网页服务"设备管理页":开机即起、常开,连上网后用主页 WiFi 卡上的 IP 访问
+     * （设计见 设计/设备管理页设计.md）。起不来只打日志,不影响其它功能 */
+    if (app_web_init() != ESP_OK) {
+        ESP_LOGE(TAG, "app_web init failed, web admin disabled");
     }
 
     /* 开发工具:截图固件（默认关,开关在 snapshot.c 的 SNAP_PAGE） */

@@ -44,6 +44,8 @@ typedef enum {
     STORAGE_OP_NVS_SET_BLOB,
     STORAGE_OP_NVS_ERASE_KEY,
     STORAGE_OP_FS_WRITE,        /* 整文件写入（覆盖） */
+    STORAGE_OP_FS_TRUNCATE,     /* 建空文件 / 截断（分块写的第一下） */
+    STORAGE_OP_FS_APPEND,       /* 接在文件尾（分块写的后续块） */
     STORAGE_OP_FS_READ,         /* 整文件读出 */
     STORAGE_OP_FS_DELETE,
     STORAGE_OP_FS_SIZE,         /* 查文件大小（不存在返回 ESP_ERR_NOT_FOUND） */
@@ -72,6 +74,11 @@ static SemaphoreHandle_t s_init_done;
 static SemaphoreHandle_t s_state_lock;
 static volatile bool s_nvs_ready;
 static volatile bool s_fs_ready;   /* LittleFS 挂载成功标志（挂载在 NVS init 之后） */
+/* 文件系统余量的缓存值:挂载时取一次,每次写 / 删 / 建目录后在本任务里刷新。
+ * 对外只读这份缓存——栈在 PSRAM 的任务（如 httpd）不能自己调 esp_littlefs_info（要读 flash）。
+ * 2026-12-24 给设备管理页的状态接口用 */
+static volatile size_t s_fs_total;
+static volatile size_t s_fs_used;
 static esp_err_t s_init_err = ESP_ERR_INVALID_STATE;
 
 static esp_err_t storage_validate_name(const char *name)
@@ -181,6 +188,22 @@ static void storage_execute_fs(storage_request_t *req)
         if (fclose(f) != 0 && err == ESP_OK) err = ESP_FAIL;
         break;
     }
+    case STORAGE_OP_FS_TRUNCATE: {
+        /* "wb":没有就建,有就清空。父目录必须已经在（接口不会自动建） */
+        FILE *f = fopen(req->path, "wb");
+        if (f == NULL) { req->result = ESP_ERR_NOT_FOUND; return; }
+        err = (fclose(f) == 0) ? ESP_OK : ESP_FAIL;
+        break;
+    }
+    case STORAGE_OP_FS_APPEND: {
+        /* "ab":没有就建（分块写中途文件被删也不会写到别处） */
+        FILE *f = fopen(req->path, "ab");
+        if (f == NULL) { req->result = ESP_ERR_NOT_FOUND; return; }
+        const size_t n = fwrite(req->buf, 1, req->len, f);
+        err = (n == req->len) ? ESP_OK : ESP_FAIL;
+        if (fclose(f) != 0 && err == ESP_OK) err = ESP_FAIL;
+        break;
+    }
     case STORAGE_OP_FS_READ: {
         FILE *f = fopen(req->path, "rb");
         if (f == NULL) { req->result = ESP_ERR_NOT_FOUND; return; }
@@ -225,6 +248,16 @@ static void storage_execute_fs(storage_request_t *req)
     req->result = err;
 }
 
+/* 查 LittleFS 余量并记进缓存。只能在 storage_task（内部 RAM 栈）里调——它要读 flash 里的文件系统元数据 */
+static void storage_fs_refresh_info(void)
+{
+    size_t total = 0, used = 0;
+    if (esp_littlefs_info(STORAGE_FS_PARTITION, &total, &used) == ESP_OK) {
+        s_fs_total = total;
+        s_fs_used = used;
+    }
+}
+
 static esp_err_t storage_fs_init(void)
 {
     /* 首次挂载自动格式化（分区全新无文件系统时 FORMAT_IF_MOUNT_FAILED） */
@@ -241,11 +274,9 @@ static esp_err_t storage_fs_init(void)
         return err;
     }
 
-    size_t total = 0, used = 0;
-    if (esp_littlefs_info(STORAGE_FS_PARTITION, &total, &used) == ESP_OK) {
-        ESP_LOGI(TAG, "littlefs mounted at %s: total %u KB, used %u B",
-                 STORAGE_FS_MOUNT, (unsigned)(total / 1024), (unsigned)used);
-    }
+    storage_fs_refresh_info();
+    ESP_LOGI(TAG, "littlefs mounted at %s: total %u KB, used %u B",
+             STORAGE_FS_MOUNT, (unsigned)(s_fs_total / 1024), (unsigned)s_fs_used);
     return ESP_OK;
 }
 
@@ -313,12 +344,17 @@ static void storage_task(void *arg)
 
         switch (req->op) {
         case STORAGE_OP_FS_WRITE:
+        case STORAGE_OP_FS_TRUNCATE:
+        case STORAGE_OP_FS_APPEND:
         case STORAGE_OP_FS_READ:
         case STORAGE_OP_FS_DELETE:
         case STORAGE_OP_FS_SIZE:
         case STORAGE_OP_FS_MKDIR:
             if (s_fs_ready) storage_execute_fs(req);
             else req->result = ESP_ERR_INVALID_STATE;
+            /* 写 / 删 / 建目录会改变余量,顺手刷新缓存（读和查大小不会） */
+            if (s_fs_ready && req->op != STORAGE_OP_FS_READ && req->op != STORAGE_OP_FS_SIZE)
+                storage_fs_refresh_info();
             break;
         default:
             storage_execute_nvs(req);
@@ -529,6 +565,32 @@ esp_err_t app_storage_file_write(const char *path, const void *data, size_t len)
     return storage_fs_submit(req);
 }
 
+esp_err_t app_storage_file_write_begin(const char *path)
+{
+    esp_err_t err = storage_fs_validate_path(path);
+    if (err != ESP_OK) return err;
+
+    storage_request_t *req = storage_fs_request_alloc(STORAGE_OP_FS_TRUNCATE,
+                                                      path, 0, true);
+    if (req == NULL) return ESP_ERR_NO_MEM;
+    return storage_fs_submit(req);
+}
+
+esp_err_t app_storage_file_write_append(const char *path, const void *data, size_t len)
+{
+    esp_err_t err = storage_fs_validate_path(path);
+    if (err != ESP_OK) return err;
+    if (data == NULL || len == 0 || len > APP_STORAGE_FILE_CHUNK) {
+        return (len > APP_STORAGE_FILE_CHUNK) ? ESP_ERR_INVALID_SIZE : ESP_ERR_INVALID_ARG;
+    }
+
+    storage_request_t *req = storage_fs_request_alloc(STORAGE_OP_FS_APPEND,
+                                                      path, len, true);
+    if (req == NULL) return ESP_ERR_NO_MEM;
+    memcpy(req->buf, data, len);
+    return storage_fs_submit(req);
+}
+
 esp_err_t app_storage_file_read(const char *path, void *out, size_t *len)
 {
     esp_err_t err = storage_fs_validate_path(path);
@@ -629,6 +691,16 @@ esp_err_t app_storage_dir_create(const char *path)
                                                       path, 0, true);
     if (req == NULL) return ESP_ERR_NO_MEM;
     return storage_fs_submit(req);
+}
+
+/* 文件系统余量（缓存值）:任意任务可调,不碰 flash;没挂上返回 INVALID_STATE */
+esp_err_t app_storage_fs_info(size_t *total, size_t *used)
+{
+    if (total == NULL || used == NULL) return ESP_ERR_INVALID_ARG;
+    if (!s_fs_ready || s_fs_total == 0) return ESP_ERR_INVALID_STATE;
+    *total = s_fs_total;
+    *used = s_fs_used;
+    return ESP_OK;
 }
 
 esp_err_t app_storage_init(void)

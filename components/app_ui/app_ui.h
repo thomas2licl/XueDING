@@ -21,6 +21,10 @@ esp_err_t app_ui_init(void);
 #define APP_UI_JS_HOST_H   172
 lv_obj_t *app_ui_js_host(void);
 
+/* 本页在 nav 页表中的下标（第 2 页,下标 1;app_ui.c k_pages 同步）。天气页在前台时,上下滑经
+ * LL_EV_SWIPE 交给脚本（2026-12-24 第二步）——"第几屏天气"按当前页下标减它来算 */
+#define UI_PAGE_IDX_WEATHER    1
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XueDING · 设备管理</title>
+<!--
+  设备管理页 —— 板上网页服务的页面（2026-12-24 第一版）。编进固件（components/app_web/web/index.html）,
+  浏览器打开 http://<板子的 IP>/ 就是它;改了要重新编译烧录才生效。
+  数据全部来自板子的 GET /api/state;改动按块整份 POST 回板子（/api/locs、/api/alarms、/api/display、/api/sound）;
+  脚本走 /api/script（上传）和 /api/script/reset（退回固件自带）,这两个做完板子会重启,页面等它回来再刷新。
+  页面本身谁都能打开（只是一个空壳）,取数据要带管理密码（请求头 Authorization: Bearer …,板子那边校验）;
+  密码只放在本标签页的内存里,关掉就忘。城市搜索由手机 / 电脑浏览器直接调 Open-Meteo 的地理编码接口,板子不出网。
+  几个上限和板上保持一致:闹钟最多 8 个、重复方式只有 4 档;地点库最多 5 个,开着"显示"的最多 4 个
+  （板上现在只显示第一个开着的;每个地点各占一屏、横滑翻页是第三步,还没做）;夜间时段只能设到整点,两档亮度都是 10~100。
+-->
+<style>
+  :root {
+    --bg: #080a0e; --panel: #111722; --line: #1b2330;
+    --fg: #f3f5f7; --dim: #a0a9b6; --weak: #626d7b;
+    --brand: #3988e8; --sky: #65a8ff; --green: #42c98a; --orange: #f2a64a; --red: #f06464;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: #0d1016; color: var(--fg);
+         font: 15px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif; }
+  .wrap { max-width: 430px; margin: 0 auto; min-height: 100vh; background: var(--bg); padding-bottom: 56px; }
+  header { position: sticky; top: 0; z-index: 2; background: rgba(8,10,14,.96); border-bottom: 1px solid var(--line);
+           padding: 14px 16px 10px; display: flex; align-items: baseline; justify-content: space-between; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .sub { color: var(--dim); font-size: 13px; }
+  .card { background: var(--panel); border-radius: 14px; margin: 12px 12px 0; padding: 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+  .card h2 .tag { font-size: 12px; font-weight: 400; color: var(--dim); }
+  summary { cursor: pointer; font-size: 15px; font-weight: 600; }
+  summary .tag { font-size: 12px; font-weight: 400; color: var(--dim); margin-left: 8px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+  .kv { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+  .kv:last-child { border-bottom: 0; }
+  .kv .k { color: var(--dim); }
+  .kv .v { text-align: right; font-variant-numeric: tabular-nums; }
+  .ok { color: var(--green); } .warn { color: var(--orange); }
+  .row { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .row .lab { flex: 1; min-width: 0; }
+  .row .lab small { display: block; color: var(--weak); font-size: 12px; }
+  .row .val { color: var(--dim); min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { flex: 2; accent-color: var(--brand); min-width: 0; }
+  input[type=time], input[type=text], input[type=password], select {
+    background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 15px; min-width: 0; }
+  input[type=time] { width: 104px; }
+  select { width: 96px; }
+  .btn { background: var(--brand); color: #fff; border: 0; border-radius: 8px; padding: 8px 12px; font-size: 14px; cursor: pointer; white-space: nowrap; }
+  .btn.ghost { background: transparent; color: var(--sky); border: 1px solid var(--line); }
+  .btn.danger { background: transparent; color: var(--red); border: 1px solid var(--line); padding: 6px 10px; }
+  .btn:disabled { opacity: .45; }
+  .switch { position: relative; width: 44px; height: 26px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .switch i { position: absolute; inset: 0; background: #2a3342; border-radius: 13px; transition: .15s; }
+  .switch i::after { content: ""; position: absolute; width: 20px; height: 20px; border-radius: 50%; background: #fff; top: 3px; left: 3px; transition: .15s; }
+  .switch input:checked + i { background: var(--brand); }
+  .switch input:checked + i::after { transform: translateX(18px); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .al + .al { border-top: 1px solid var(--line); }      /* 一条闹钟 = 两行:开关 / 时间 / 删除,下面重复方式 */
+  .al .row { padding-bottom: 2px; }
+  .al .chips { padding: 0 0 10px 54px; }
+  .chip { border: 1px solid var(--line); color: var(--dim); border-radius: 999px; padding: 3px 10px; font-size: 13px; cursor: pointer; user-select: none; }
+  .chip.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .search { display: flex; gap: 8px; }
+  .search input { flex: 1; }
+  .hits { margin-top: 8px; }
+  .hit { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .hit small { color: var(--weak); display: block; font-size: 12px; }
+  .hit .acts { display: flex; gap: 6px; }
+  .loc .val { color: var(--dim); font-size: 13px; margin-right: 2px; }   /* "显示"开关旁的字 */
+  .hint { color: var(--weak); font-size: 12px; margin: 8px 0 0; }
+  .note { color: var(--dim); font-size: 12px; margin: 12px 16px 0; }
+  /* 开页先输密码的一层 */
+  #lock { position: fixed; inset: 0; z-index: 9; background: rgba(8,10,14,.97); display: flex; align-items: center; justify-content: center; padding: 24px; }
+  #lock .box { width: 100%; max-width: 300px; background: var(--panel); border-radius: 14px; padding: 20px 18px 18px; }
+  #lock .t { font-size: 20px; font-weight: 600; text-align: center; }
+  #lock .s { color: var(--dim); font-size: 13px; text-align: center; margin: 6px 0 16px; }
+  #lock input { width: 100%; text-align: center; letter-spacing: 2px; margin-bottom: 10px; }
+  #lock .e { color: var(--red); font-size: 12px; text-align: center; min-height: 18px; margin-top: 8px; }
+  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: #1c2534; color: var(--fg);
+           padding: 8px 16px; border-radius: 999px; font-size: 13px; opacity: 0; pointer-events: none; transition: .2s; white-space: nowrap; }
+  #toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="lock">
+  <div class="box">
+    <div class="t">XueDING</div>
+    <div class="s">请输入管理密码</div>
+    <input type="password" id="pw" placeholder="管理密码" autocomplete="off" enterkeyhint="go">
+    <button class="btn" id="pwBtn" style="width:100%">进 入</button>
+    <div class="e" id="pwErr"></div>
+  </div>
+</div>
+<div class="wrap">
+  <header>
+    <div><h1>XueDING</h1><div class="sub" id="sub">设备管理</div></div>
+    <div class="sub" id="clock">--:--</div>
+  </header>
+
+  <section class="card">
+    <h2>状态 <span class="tag" id="stTag"></span></h2>
+    <div class="grid" id="status"></div>
+  </section>
+
+  <section class="card">
+    <h2>天气地点 <span class="tag" id="locTag"></span></h2>
+    <div id="locs"></div>
+    <div class="search" style="margin-top:10px">
+      <input type="text" id="q" placeholder="搜城市，比如 杭州" enterkeyhint="search">
+      <button class="btn" id="qBtn">搜索</button>
+    </div>
+    <div class="hits" id="hits"></div>
+    <p class="hint">搜索由手机 / 电脑直接问 Open-Meteo；连不上时换个网络再试。</p>
+    <p class="hint">板子上现在只显示第一个打开"显示"的地点，其余的先存着；全部关掉就回默认地点。（每个地点各占一屏是以后的事。）</p>
+  </section>
+
+  <section class="card">
+    <h2>闹钟 <span class="tag" id="alTag"></span></h2>
+    <div id="alarms"></div>
+    <div class="row" style="border-top:0; padding-top:4px"><button class="btn ghost" id="alAdd" style="width:100%">＋ 添加闹钟</button></div>
+  </section>
+
+  <section class="card">
+    <h2>显示与夜间 <span class="tag">改动即时同步到板子</span></h2>
+    <div class="row"><div class="lab">白天亮度</div><input type="range" id="bDay" min="10" max="100"><div class="val" id="bDayV"></div></div>
+    <div class="row"><div class="lab">夜间模式</div><label class="switch"><input type="checkbox" id="nOn"><i></i></label></div>
+    <div class="row"><div class="lab">夜间时段</div><select id="nStart"></select><span class="val" style="min-width:auto">至</span><select id="nEnd"></select></div>
+    <div class="row"><div class="lab">夜间亮度</div><input type="range" id="bNight" min="10" max="100"><div class="val" id="bNightV"></div></div>
+    <p class="hint" style="margin-top:0">起止相同 = 全天；起点晚于终点 = 跨午夜（和板上的设置一样，只能设到整点）。</p>
+  </section>
+
+  <section class="card">
+    <h2>声音 <span class="tag">改动即时同步到板子</span></h2>
+    <div class="row"><div class="lab">系统音量</div><input type="range" id="vSys" min="0" max="100"><div class="val" id="vSysV"></div></div>
+    <div class="row"><div class="lab">闹钟音量</div><input type="range" id="vAl" min="0" max="100"><div class="val" id="vAlV"></div></div>
+    <div class="row"><div class="lab">语音灵敏</div><div class="chips" id="voice"></div></div>
+  </section>
+
+  <section class="card">
+    <details>
+    <summary>高级（开发用）<span class="tag">平时不用动</span></summary>
+    <p class="hint" style="margin-top:10px">天气页是板子上一段脚本程序（main.js）画出来的，固件里自带一份。只有改这段程序时才用到这里：传上去不用重新烧固件；传坏了可以退回固件自带的那份。传完或退回后板子会重启（约 20 秒），这一页会等它回来再刷新。</p>
+    <div id="script"></div>
+    <div class="row" style="border-top:0"><input type="file" id="file" accept=".js" style="color:var(--dim);font-size:13px;flex:1">
+      <button class="btn" id="upBtn">上传</button></div>
+    <div class="row"><div class="lab">退回固件自带<small>板上现在是上传的脚本时才有</small></div>
+      <button class="btn danger" id="resetBtn">退回固件自带</button></div>
+    </details>
+  </section>
+</div>
+<div id="toast"></div>
+
+<script>
+// ================= 状态 =================
+// 全部来自板子的 GET /api/state;各块的结构见 设计/设备管理页设计.md §4.3
+let S = null;                 // 连上板子并拿到状态之前是 null
+let PASS = '';                // 管理密码:只放内存,关掉标签页就忘
+let HITS = [];                // 城市搜索的结果,"加入"按钮按下标取
+
+const REPEAT = ['单次', '每天', '周一到五', '周一到六'];   // 和板上的闹钟一致,只有这 4 档
+const NET = ['未配置', '连接中', '已连接', '无网络', '找不到热点', '密码错误'];   // 同板上的网络状态
+const ALARM_MAX = 8;          // 闹钟最多几个
+const LOC_MAX = 5;            // 地点库最多存几个
+const SHOW_MAX = 4;           // 最多开几个"显示"（板上现在只显示第一个;每个各占一屏天气是以后的事）
+// WMO 天气码 → 中文,和板上天气脚本的文案一致
+const WMO = { 0: '晴', 1: '少云', 2: '多云', 3: '阴', 45: '雾', 48: '冻雾',
+  51: '毛毛雨', 53: '毛毛雨', 55: '毛毛雨', 56: '冻雨', 57: '冻雨',
+  61: '小雨', 63: '中雨', 65: '大雨', 66: '冻雨', 67: '冻雨',
+  71: '小雪', 73: '中雪', 75: '大雪', 77: '雪粒', 80: '阵雨', 81: '阵雨', 82: '强阵雨',
+  85: '阵雪', 86: '阵雪', 95: '雷阵雨', 96: '雷阵雨', 99: '雷阵雨' };
+
+// ================= 小工具 =================
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const mb = b => (b / 1048576).toFixed(1) + ' MB';
+const pad2 = n => String(n).padStart(2, '0');
+
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 1800);
+}
+
+// 每个请求都带密码;板子回 401 = 密码不对,把密码层重新盖上来
+async function api(method, path, body) {
+  const headers = { Authorization: 'Bearer ' + PASS };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const r = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (r.status === 401) { $('lock').style.display = ''; throw new Error('密码不对'); }
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+async function loadState() {
+  S = await api('GET', '/api/state');
+  renderStatus(); renderLocs(); renderAlarms(); renderDisplay(); renderSound(); renderScript();
+}
+
+// 各块的"保存":这一块的状态整份发给板子
+const save = {
+  locs: () => api('POST', '/api/locs', S.locs),
+  alarms: () => api('POST', '/api/alarms', S.alarms.map(a => ({ on: !!a.on, h: a.h, m: a.m, rep: a.rep }))),
+  disp: () => api('POST', '/api/display', S.disp),
+  sound: () => api('POST', '/api/sound', S.sound),
+};
+async function saved(kind) {
+  try { await save[kind](); toast('已保存'); }
+  catch (e) { toast(e.message === '密码不对' ? '密码不对' : '没保存上：' + e.message); }
+}
+
+// ================= 状态卡 =================
+const row = (k, v, note) => `<div class="kv" style="grid-column:1 / -1"><span class="k">${k}</span>
+  <span class="v">${v}${note ? `<small style="display:block;color:var(--weak);font-size:12px">${note}</small>` : ''}</span></div>`;
+
+function fmtUp(s) {
+  s = Math.floor(s);
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return (d ? d + ' 天 ' : '') + h + ' 小时 ' + m + ' 分';
+}
+
+function renderStatus() {
+  const d = S.device, n = S.net, m = S.mem, w = S.wx;
+  const bar = n.rssi > -60 ? '好' : (n.rssi > -72 ? '一般' : '弱');
+  const wx = w ? (w.t + '°C ' + (WMO[w.code] || '') + (w.time ? ' · ' + w.time.replace('T', ' ') : '')) : '还没有天气数据';
+  $('sub').textContent = '设备管理 · ' + (n.ip || '未联网');
+  $('stTag').textContent = NET[n.state] || '';
+  $('stTag').className = 'tag ' + (n.state === 2 ? 'ok' : (n.state === 3 ? 'warn' : ''));
+  $('status').innerHTML =
+    row('固件', esc(d.version), '编译于 ' + d.built) +
+    row('运行', fmtUp(d.up_s)) +
+    row('信号', n.rssi + ' dBm · ' + bar, esc(n.ssid)) +
+    row('ROM 剩余', mb(m.store_free) + ' / ' + mb(m.store_total)) +
+    row('RAM 剩余', mb(m.psram), '内部另有 ' + Math.round(m.heap / 1024) + ' KB') +
+    row('天气', wx);
+}
+
+// ================= 天气地点 =================
+const shownCount = () => S.locs.reduce((k, l) => k + (l.s ? 1 : 0), 0);
+
+function renderLocs() {
+  $('locTag').textContent = S.locs.length + ' / ' + LOC_MAX + ' 个 · 显示 ' + shownCount() + ' / ' + SHOW_MAX;
+  $('locs').innerHTML = S.locs.map((l, i) => `
+    <div class="row loc">
+      <div class="lab">${i + 1}. ${esc(l.n)}<small>${l.la}, ${l.lo}</small></div>
+      <span class="val" style="min-width:auto">显示</span>
+      <label class="switch"><input type="checkbox" ${l.s ? 'checked' : ''} onchange="setShow(${i}, this.checked)"><i></i></label>
+      <button class="btn danger" onclick="delLoc(${i})">删除</button>
+    </div>`).join('') || '<p class="hint" style="margin:0">地点库是空的，下面搜一个加入。</p>';
+}
+function setShow(i, on) {
+  if (on && shownCount() >= SHOW_MAX) { toast('最多显示 ' + SHOW_MAX + ' 个'); renderLocs(); return; }
+  S.locs[i].s = on ? 1 : 0; renderLocs(); saved('locs');
+}
+function delLoc(i) { S.locs.splice(i, 1); renderLocs(); saved('locs'); }
+function addLoc(i) {
+  const c = HITS[i]; if (!c) return;
+  if (S.locs.some(l => l.n === c.n)) { toast('已经在列表里'); return; }
+  if (S.locs.length >= LOC_MAX) { toast('地点库满了（最多 ' + LOC_MAX + ' 个），先删一个'); return; }
+  S.locs.push({ n: c.n, la: c.la, lo: c.lo, s: shownCount() < SHOW_MAX ? 1 : 0 });
+  renderLocs(); saved('locs');
+}
+async function search() {
+  const q = $('q').value.trim(); if (!q) return;
+  $('hits').innerHTML = '<p class="hint">搜索中…</p>';
+  try {
+    const r = await fetch('https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(q) + '&count=6&language=zh&format=json');
+    const j = await r.json();
+    // 地名最多留 24 个字（板上地名有长度上限）
+    HITS = (j.results || []).map(c => ({
+      n: (c.name + (c.admin1 && c.admin1 !== c.name ? ' · ' + c.admin1 : '')).slice(0, 24),
+      la: +c.latitude.toFixed(2), lo: +c.longitude.toFixed(2) }));
+    $('hits').innerHTML = HITS.length ? HITS.map((c, i) => `
+      <div class="hit"><div>${esc(c.n)}<small>${c.la}, ${c.lo}</small></div>
+        <div class="acts"><button class="btn ghost" onclick="addLoc(${i})">加入</button></div></div>`).join('')
+      : '<p class="hint">没搜到。</p>';
+  } catch (e) {
+    $('hits').innerHTML = '<p class="hint">搜索接口连不上（这个网络可能解析不了）——换个网络再试。</p>';
+  }
+}
+
+// ================= 闹钟 =================
+const hh = a => pad2(a.h) + ':' + pad2(a.m);
+
+function renderAlarms() {
+  const n = S.alarms.reduce((k, a) => k + (a.on ? 1 : 0), 0);
+  $('alTag').textContent = S.alarms.length + ' 个 · 开着 ' + n;
+  $('alarms').innerHTML = S.alarms.map((a, i) => `
+    <div class="al">
+      <div class="row">
+        <label class="switch"><input type="checkbox" ${a.on ? 'checked' : ''} onchange="S.alarms[${i}].on = this.checked; renderAlarms(); saved('alarms')"><i></i></label>
+        <input type="time" value="${hh(a)}" onchange="setAlarmTime(${i}, this.value)">
+        <button class="btn danger" style="margin-left:auto" onclick="S.alarms.splice(${i},1); renderAlarms(); saved('alarms')">删除</button>
+      </div>
+      <div class="chips">${REPEAT.map((t, k) => `<span class="chip ${a.rep === k ? 'on' : ''}" onclick="S.alarms[${i}].rep = ${k}; renderAlarms(); saved('alarms')">${t}</span>`).join('')}</div>
+    </div>`).join('') || '<p class="hint" style="margin:0">还没有闹钟。</p>';
+}
+function setAlarmTime(i, v) {
+  const p = v.split(':');
+  S.alarms[i].h = +p[0]; S.alarms[i].m = +p[1]; saved('alarms');
+}
+
+// ================= 显示与夜间 =================
+function hourOptions(id) {                       /* 夜间时段:0~23 时 */
+  $(id).innerHTML = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${pad2(h)} 时</option>`).join('');
+}
+function renderDisplay() {
+  const d = S.disp;
+  $('bDay').value = d.b_day; $('bDayV').textContent = d.b_day + '%';
+  $('bNight').value = d.b_night; $('bNightV').textContent = d.b_night + '%';
+  $('nOn').checked = !!d.n_on;
+  $('nStart').value = d.n_start; $('nEnd').value = d.n_end;
+}
+function bindSlider(id, key, valId, kind) {
+  const el = $(id);
+  el.oninput = () => { S[kind][key] = +el.value; $(valId).textContent = el.value + '%'; };
+  el.onchange = () => saved(kind);
+}
+
+// ================= 声音 =================
+function renderSound() {
+  const s = S.sound;
+  $('vSys').value = s.sys; $('vSysV').textContent = s.sys + '%';
+  $('vAl').value = s.al; $('vAlV').textContent = s.al + '%';
+  $('voice').innerHTML = ['低', '中', '高'].map((t, k) =>
+    `<span class="chip ${s.voice === k ? 'on' : ''}" onclick="S.sound.voice = ${k}; renderSound(); saved('sound')">${t}</span>`).join('');
+}
+
+// ================= 脚本 =================
+const SCRIPT_MAX = 32 * 1024;     // 板上脚本的大小上限（字节）
+
+function renderScript() {
+  const s = S.script;
+  const onBoard = s.src === 'littlefs';
+  $('script').innerHTML = `<div class="kv"><span class="k">当前脚本</span><span class="v">${onBoard ? '板上上传的' : '固件自带'} · ${(s.size / 1000).toFixed(1)} KB</span></div>`;
+  $('resetBtn').style.display = onBoard ? '' : 'none';
+}
+
+// 传完 / 退回后板子会重启:每 2 秒问一次,拿到状态就整页重读
+async function waitReboot(msg) {
+  $('script').innerHTML = '<div class="kv"><span class="k">当前脚本</span><span class="v">板子重启中…</span></div>';
+  toast(msg);
+  for (let i = 0; i < 25; i++) {
+    await new Promise(r => setTimeout(r, 2000));
+    try {
+      S = await api('GET', '/api/state');
+      renderStatus(); renderLocs(); renderAlarms(); renderDisplay(); renderSound(); renderScript();
+      toast('板子已重启');
+      return;
+    } catch (e) { /* 还没起来,再等 */ }
+  }
+  toast('等了 50 秒板子还没回来：看板子上的 IP，重新打开这一页');
+}
+
+async function uploadScript() {
+  const f = $('file').files[0];
+  if (!f) { toast('先选一个 .js 文件'); return; }
+  const text = await f.text();
+  const bytes = new TextEncoder().encode(text).length;
+  if (bytes === 0) { toast('文件是空的'); return; }
+  if (bytes > SCRIPT_MAX) { toast('太大了（最多 32 KB）'); return; }
+  $('upBtn').disabled = true;
+  try {
+    // 正文就是脚本本身,不包 JSON
+    const r = await fetch('/api/script', { method: 'POST', headers: { Authorization: 'Bearer ' + PASS }, body: text });
+    if (r.status === 401) { $('lock').style.display = ''; throw new Error('密码不对'); }
+    if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 413 ? '（太大）' : ''));
+    await waitReboot('脚本已传上去，板子重启中…');
+  } catch (e) { toast('没传上去：' + e.message); }
+  $('upBtn').disabled = false;
+}
+
+async function resetScript() {
+  try { await api('POST', '/api/script/reset'); await waitReboot('已退回固件自带的脚本，板子重启中…'); }
+  catch (e) { toast('没成功：' + e.message); }
+}
+
+// ================= 开页 =================
+async function unlock() {
+  if (!$('pw').value) { $('pwErr').textContent = '密码不能为空'; return; }
+  PASS = $('pw').value;
+  $('pwErr').textContent = '';
+  $('pwBtn').disabled = true;
+  try {
+    await loadState();
+    $('lock').style.display = 'none';
+  } catch (e) {
+    $('pwErr').textContent = e.message === '密码不对' ? '密码不对' : '连不上板子：' + e.message;
+  }
+  $('pwBtn').disabled = false;
+}
+
+function init() {
+  $('pwBtn').onclick = unlock;
+  $('pw').onkeydown = e => { if (e.key === 'Enter') unlock(); };
+  $('pw').focus();
+
+  hourOptions('nStart'); hourOptions('nEnd');
+  bindSlider('bDay', 'b_day', 'bDayV', 'disp'); bindSlider('bNight', 'b_night', 'bNightV', 'disp');
+  bindSlider('vSys', 'sys', 'vSysV', 'sound'); bindSlider('vAl', 'al', 'vAlV', 'sound');
+  $('nOn').onchange = e => { S.disp.n_on = e.target.checked; saved('disp'); };
+  $('nStart').onchange = e => { S.disp.n_start = +e.target.value; saved('disp'); };
+  $('nEnd').onchange = e => { S.disp.n_end = +e.target.value; saved('disp'); };
+
+  $('qBtn').onclick = search; $('q').onkeydown = e => { if (e.key === 'Enter') search(); };
+  $('alAdd').onclick = () => {
+    if (S.alarms.length >= ALARM_MAX) { toast('最多 ' + ALARM_MAX + ' 个闹钟'); return; }
+    S.alarms.push({ h: 8, m: 0, rep: 1, on: true }); renderAlarms(); saved('alarms');
+  };
+  $('upBtn').onclick = uploadScript; $('resetBtn').onclick = resetScript;
+
+  const tick = () => { const d = new Date(); $('clock').textContent = pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
+  tick(); setInterval(tick, 10000);
+  // 状态卡 30 秒刷一次（开机时长、信号会变）;刷不动就不动画面
+  setInterval(async () => {
+    if (!S) return;
+    try {
+      const s = await api('GET', '/api/state');
+      S.device = s.device; S.net = s.net; S.mem = s.mem; S.wx = s.wx; renderStatus();
+    } catch (e) { /* 连不上就算了 */ }
+  }, 30000);
+}
+init();
+</script>
+</body>
+</html>

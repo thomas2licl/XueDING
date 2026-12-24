@@ -10,7 +10,7 @@
  *
  * 本文件还提供原生接口 console.* 与 sys.*:
  *   console.log(a, b, ...)                  打一行日志（连接成一行,超 159 字节截断）
- *   sys.on(事件名, cb)                       订阅系统事件（每个事件只能订一次）;cb 在 js 任务里被调,载荷是 1/2/4 字节时转成数字
+ *   sys.on(事件名, cb)                       订阅系统事件（每个事件只能订一次）;cb 在 js 任务里被调:载荷是 1/2/4 字节时转成数字,键名这类字符串转成字符串（storeChanged）,上下滑转成对象 {dir, scr, x}（swipe,2026-12-24）
  *   sys.setTimeout(cb, ms) → id             10ms ~ 24h;到点在 js 任务里调 cb()
  *   sys.setInterval(cb, ms) → id
  *   sys.clearTimeout(id) / clearInterval(id)
@@ -55,9 +55,10 @@ static const char *TAG = "app_js";
 #define JS_CB_SLOTS            32             /* 回调句柄槽:事件订阅 + 定时器 + 取网页共用 */
 #define JS_TIMERS              12
 #define JS_SUBS                12
-#define JS_SCRIPT_DIR          APP_STORAGE_FS_MOUNT "/js"
-#define JS_SCRIPT_PATH         JS_SCRIPT_DIR "/main.js"
-#define JS_SCRIPT_MAX_BYTES    (32 * 1024)
+/* 脚本路径与大小上限是公开常量（app_js.h 的 APP_JS_SCRIPT_*）,设备管理页上传时按同一组写 */
+#define JS_SCRIPT_DIR          APP_JS_SCRIPT_DIR
+#define JS_SCRIPT_PATH         APP_JS_SCRIPT_PATH
+#define JS_SCRIPT_MAX_BYTES    APP_JS_SCRIPT_MAX_BYTES
 
 /* 内嵌默认脚本（CMake EMBED_TXTFILES;IDF 5.5 只拿文件名生成符号,不含目录） */
 extern const char js_embed_script_start[] asm("_binary_main_js_start");
@@ -99,6 +100,9 @@ static uint32_t s_dropped_logged;
 static unsigned s_stack_free_low = UINT32_MAX;   /* js 任务栈"最少剩多少"的最低纪录,只往下走 */
 static bool s_inited;
 static bsp_task_psram_mem_t s_task_mem;
+/* 当前脚本的来源与大小:load_script 记下,设备管理页的状态接口经 app_js_script_info() 读（2026-12-24） */
+static const char *s_script_src = "none";
+static volatile size_t s_script_len = 0;
 
 /* ====================== 引擎 ====================== */
 
@@ -405,7 +409,14 @@ static JSValue sys_heap_used(JSContext *ctx, JSValueConst this_val, int argc, JS
 
 /* 暴露给脚本的事件:名字 / 总线事件号 / 载荷字节数。
  * 载荷 1/2/4 字节的转成数字给回调;结构体载荷的（对时、电量）暂给 undefined;
- * 本来就没有载荷的（闹钟列表变更 / 停铃 / 天气更新）回调没有参数。 */
+ * 本来就没有载荷的（闹钟列表变更 / 停铃 / 天气更新）回调没有参数。
+ * 载荷是 C 字符串的（存储里改了的键名）记 EV_PLEN_STR:回调收到一个字符串参数,
+ * 最多 APP_JS_JOB_MAX_PAYLOAD - 1 个字符（2026-12-24）。
+ * 上下滑手势记 EV_PLEN_SWIPE:载荷是 4 字节 { 方向, 屏号, x 低字节, x 高字节 },回调收到一个
+ * 对象参数 {dir: 'up' | 'down', scr, x}（2026-12-24 第二步,天气页上的上下滑;发方 = app_ui 的导航层） */
+#define EV_PLEN_STR   0xFF
+#define EV_PLEN_SWIPE 0xFE
+
 static const struct {
     const char *name;
     ll_event_id_t id;
@@ -423,6 +434,8 @@ static const struct {
     { "orientation",    LL_EV_ORIENTATION,      4 },
     { "batteryState",   LL_EV_BATTERY_STATE,    0 },
     { "weatherUpdated", LL_EV_WEATHER_UPDATED,  0 },
+    { "storeChanged",   LL_EV_STORE_CHANGED,    EV_PLEN_STR },   /* 字符串:改了的键名（设备管理页写地点库 locs） */
+    { "swipe",          LL_EV_SWIPE,            EV_PLEN_SWIPE }, /* 对象 {dir, scr, x}:天气页上的上下滑（2026-12-24） */
 };
 
 /* esp_event 的 sys_evt 任务栈很小:只查表、投作业 */
@@ -430,6 +443,7 @@ static void ev_handler(void *handler_ctx, esp_event_base_t base, int32_t id, voi
 {
     js_sub_t *s = handler_ctx;
     uint8_t plen = 0;
+    uint8_t type = APP_JS_JOB_EVENT;
     size_t i;
 
     (void)base;
@@ -440,7 +454,15 @@ static void ev_handler(void *handler_ctx, esp_event_base_t base, int32_t id, voi
             break;
         }
     }
-    app_js_post(APP_JS_JOB_EVENT, (uint8_t)cb_index(s->cb), data, plen);
+    if (plen == EV_PLEN_STR) {
+        /* 发布方给的载荷是带结尾 0 的 C 字符串;这里按字符串量长,超过 11 个字符的截掉 */
+        type = APP_JS_JOB_EVENT_STR;
+        plen = (data == NULL) ? 0 : (uint8_t)strnlen((const char *)data, APP_JS_JOB_MAX_PAYLOAD - 1);
+    } else if (plen == EV_PLEN_SWIPE) {
+        type = APP_JS_JOB_SWIPE;
+        plen = 4;
+    }
+    app_js_post(type, (uint8_t)cb_index(s->cb), data, plen);
 }
 
 static JSValue sys_on(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -527,6 +549,13 @@ static void register_natives(JSContext *ctx)
 
 /* ====================== 脚本加载 ====================== */
 
+/* 记下当前脚本的来源与大小（给 app_js_script_info） */
+static void script_note(const char *src, size_t len)
+{
+    s_script_src = src;
+    s_script_len = len;
+}
+
 /* 返回 true = *buf / *len 可用。*buf 指向 PSRAM 缓冲时用完要 heap_caps_free;
  * 指向内嵌脚本（flash 常量）时不用释放。 */
 static bool load_script(char **buf, size_t *len, const char **src)
@@ -556,6 +585,7 @@ static bool load_script(char **buf, size_t *len, const char **src)
                 *buf = p;
                 *len = got;
                 *src = "littlefs";
+                script_note(*src, *len);
                 return true;
             }
             heap_caps_free(p);
@@ -567,10 +597,20 @@ static bool load_script(char **buf, size_t *len, const char **src)
     while (*len > 0 && (*buf)[*len - 1] == '\0')
         (*len)--;
     *src = "embedded";
+    script_note(*src, *len);
     return true;
 }
 
 /* ====================== JS 任务 ====================== */
+
+/* 事件作业要调的回调:槽位上的回调已放掉、或已被别的回调占用时返回 NULL */
+static app_js_cb_t *event_job_cb(const js_job_t *job)
+{
+    if (job->slot >= JS_CB_SLOTS)
+        return NULL;
+    app_js_cb_t *cb = &s_cbs[job->slot];
+    return (cb->used && cb->gen == job->gen) ? cb : NULL;
+}
 
 static void handle_job(const js_job_t *job)
 {
@@ -581,11 +621,9 @@ static void handle_job(const js_job_t *job)
 
     switch (job->type) {
     case APP_JS_JOB_EVENT:
-        if (job->slot >= JS_CB_SLOTS)
+        cb = event_job_cb(job);
+        if (cb == NULL)
             break;
-        cb = &s_cbs[job->slot];
-        if (!cb->used || cb->gen != job->gen)
-            break;   /* 回调已放掉或槽位已被别人占用 */
         if (job->len > 0) {
             if (job->len == 1) {
                 num = job->payload[0];
@@ -603,6 +641,36 @@ static void handle_job(const js_job_t *job)
         if (argc > 0)
             JS_FreeValue(s_ctx, argv[0]);
         break;
+    case APP_JS_JOB_EVENT_STR: {
+        char text[APP_JS_JOB_MAX_PAYLOAD + 1];
+
+        cb = event_job_cb(job);
+        if (cb == NULL || job->len > APP_JS_JOB_MAX_PAYLOAD)
+            break;
+        memcpy(text, job->payload, job->len);
+        text[job->len] = '\0';
+        argv[0] = JS_NewString(s_ctx, text);
+        app_js_cb_call(cb, 1, argv);
+        JS_FreeValue(s_ctx, argv[0]);
+        break;
+    }
+    case APP_JS_JOB_SWIPE: {
+        /* 载荷 4 字节 = { 方向 1 上滑 / 2 下滑, 屏号, x 低字节, x 高字节 } → 对象 {dir, scr, x} */
+        const uint8_t *p = job->payload;
+        int16_t x = 0;
+
+        cb = event_job_cb(job);
+        if (cb == NULL || job->len < 4)
+            break;
+        memcpy(&x, &p[2], sizeof(x));
+        argv[0] = JS_NewObject(s_ctx);
+        JS_SetPropertyStr(s_ctx, argv[0], "dir", JS_NewString(s_ctx, p[0] == 1 ? "up" : "down"));
+        JS_SetPropertyStr(s_ctx, argv[0], "scr", JS_NewInt32(s_ctx, p[1]));
+        JS_SetPropertyStr(s_ctx, argv[0], "x", JS_NewInt32(s_ctx, x));
+        app_js_cb_call(cb, 1, argv);
+        JS_FreeValue(s_ctx, argv[0]);
+        break;
+    }
     case APP_JS_JOB_TIMER: {
         uint8_t idx = job->payload[0];
         js_timer_t *t;
@@ -764,4 +832,10 @@ esp_err_t app_js_init(void)
     }
     s_inited = true;
     return ESP_OK;
+}
+
+void app_js_script_info(const char **src, size_t *len)
+{
+    if (src != NULL) *src = s_script_src;
+    if (len != NULL) *len = s_script_len;
 }
