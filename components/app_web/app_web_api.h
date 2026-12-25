@@ -34,10 +34,21 @@ esp_err_t app_web_api_alarms(httpd_req_t *req);
  * （NVS js/locs）并发 LL_EV_STORE_CHANGED,天气脚本收到后换到第一个显示的地点 */
 esp_err_t app_web_api_locs(httpd_req_t *req);
 
-/* POST /api/script:上传脚本,正文就是 main.js（≤ APP_JS_SCRIPT_MAX_BYTES）,分块写到板上;
- * POST /api/script/reset:删掉板上的脚本,回到固件内嵌的那份。两个都是"应答完一秒后板子重启"生效 */
-esp_err_t app_web_api_script(httpd_req_t *req);
-esp_err_t app_web_api_script_reset(httpd_req_t *req);
+/* （原 POST /api/script、/api/script/reset —— 整份脚本压过内嵌 weather.js 的那条上传路,2026-12-25 按槽位上传后取消） */
+
+/* 自定义界面槽位 /api/custom/<X>（一条通配路由,按方法和最后一段分派;设计/自定义界面与脚本槽位设计.md §4.4）:
+ *   POST   /api/custom/<X>       上传,正文就是脚本（≤ APP_JS_SCRIPT_MAX_BYTES）:先写 custom<X>.js.tmp,收完改名
+ *   GET    /api/custom/<X>       读回板上这一槽的脚本（text/plain）;空槽位 404
+ *   DELETE /api/custom/<X>       删掉这一槽的脚本（本来就没有也算成功）
+ *   POST   /api/custom/<X>/on    正文 {"on":true|false}:拨"显示运行"开关
+ * 槽位号不对 404;太大 413;开关正文不对 400;写失败 / 起不来 500。当场生效,不用重启（停一个在跑的要等它
+ * 的在途取网页收干净,最多 25 秒） */
+esp_err_t app_web_api_custom(httpd_req_t *req);
+
+/* GET /api/screenshot?page=<页面 id>（2026-12-25;设计/自定义界面与脚本槽位设计.md §4.5）:整屏截图,正文 = 显示缓冲
+ * 原样（RGB565 小端,按 stride 一行行排）,头里带 X-Width / X-Height / X-Stride / X-Format。不带 page = 当前页;
+ * 页面 id 没排进导航 404。板子上那一页会闪一下（约 0.2 秒）回到原页;图里没有页点,夜间模式下拍的也是页面 */
+esp_err_t app_web_api_screenshot(httpd_req_t *req);
 
 #ifdef __cplusplus
 }

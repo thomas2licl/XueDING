@@ -1,4 +1,5 @@
-/* app_ui — UI 总装：主页 v2（三槽卡片）+ 天气页（内容区交给 JS 脚本）+ 夜间模式整屏层 + 全局叠加层 + 事件订阅
+/* app_ui — UI 总装：主页 v2（三槽卡片）+ 脚本页（天气 ×N / 自定义 ×M,整页交给 JS 脚本）+ 其余一级页
+ *          + 页面顺序（页数可变）+ 夜间模式整屏层 + 全局叠加层 + 事件订阅
  *
  * 夜间模式（U12,2026-12-07 用户定稿）= 一个盖在当前界面上的深色页,不是给每页换配色:
  *   不管底下停在哪一页,进入夜间（app_power:时段内 30s 无触摸自动进入,开机起算;或电源键短按手动
@@ -12,10 +13,13 @@
  *   顶：响铃横幅（闹钟触发时弹出,STOP 停铃;30s 无操作自灭）——2026-12-03 起挂 top layer,全页面可见可停。 */
 
 #include <stdio.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "lvgl.h"
+#include "cJSON.h"
 
 #include "bsp_lcd.h"
 #include "app_event.h"
@@ -23,6 +27,7 @@
 #include "app_power.h"
 #include "app_clock.h"
 #include "app_alarm.h"
+#include "app_storage.h"
 #include "app_ui.h"
 #include "app_ui_nav.h"
 #include "ui_home_cards.h"
@@ -206,9 +211,13 @@ static void banner_poll(void)
 
 /* 夜间层 1s 自愈:NIGHT_MODE 事件回调拿锁超时会被丢弃（#34/#72）,这里按 app_power 的真实夜间态
  * 对齐层的显隐——丢事件最多滞后 1s（与 WiFi 图标/网络面板同一套路） */
+static void night_poll(void);                 /* 夜间层 1s 自愈（定义在响铃横幅段） */
+static bool s_shot_busy;                      /* 截图进行中:自愈这期间不动夜间层（定义在截图段,这里先声明） */
+
 static void night_poll(void)
 {
     if (s_night_layer == NULL) return;
+    if (s_shot_busy) return;                 /* 截图中间（2026-12-25）:层是故意藏的,别"自愈"回去 */
     const bool want = app_power_is_night();
     if (want == night_layer_visible()) return;
     ESP_LOGW(TAG, "night layer self-heal: app_power night=%d (event dropped?)", (int)want);
@@ -500,6 +509,57 @@ static bool night_layer_visible(void)
     return s_night_layer != NULL && !lv_obj_has_flag(s_night_layer, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* ---- 截图接口的配合（2026-12-25;顺序和道理见 app_ui.h）----
+ * s_shot_busy（begin 到 end 之间为真）在前面 night_poll 处声明 */
+static bool s_shot_night;      /* 截图前夜间层露着没有 */
+static bool s_shot_light;      /* 小夜灯白层露着没有 */
+static bool s_shot_switched;   /* 这次有没有切页 */
+static int s_shot_prev_id;     /* 切之前停在哪一页 */
+
+void app_ui_shot_begin(int page_id)
+{
+    s_shot_busy = true;
+    s_shot_switched = false;
+    /* 先切页再藏页点:切页（nav_load）会把页点点亮,顺序反了图里就带着页点（2026-12-25 真机） */
+    if (page_id >= 0 && page_id != app_ui_nav_current_id() && !app_ui_nav_is_secondary() &&
+        app_ui_nav_pos_of(page_id) >= 0) {
+        s_shot_prev_id = app_ui_nav_current_id();
+        app_ui_nav_goto_id(page_id, false);          /* 无动画切过去（正有切页动画在跑时它不动,那就拍当前页） */
+        s_shot_switched = (app_ui_nav_current_id() == page_id);
+    }
+    s_shot_night = night_layer_visible();
+    s_shot_light = (s_nightlight != NULL && !lv_obj_has_flag(s_nightlight, LV_OBJ_FLAG_HIDDEN));
+    if (s_shot_night) night_layer_hide();
+    if (s_shot_light) lv_obj_add_flag(s_nightlight, LV_OBJ_FLAG_HIDDEN);
+    app_ui_nav_dots_hide_now();
+}
+
+size_t app_ui_shot_capture(void *out, size_t cap)
+{
+    lv_display_t *disp = lv_display_get_default();
+    lv_draw_buf_t *db;
+    size_t total;
+
+    lv_refr_now(NULL);                               /* 整帧重画一遍,缓冲里就是当前画面 */
+    db = lv_display_get_buf_active(disp);
+    if (db == NULL || db->data == NULL) return 0;
+    total = (size_t)db->header.stride * db->header.h;
+    if (total == 0 || total > cap) return 0;
+    memcpy(out, db->data, total);
+    return total;
+}
+
+void app_ui_shot_end(void)
+{
+    if (s_shot_switched)
+        app_ui_nav_goto_id(s_shot_prev_id, false);
+    if (s_shot_night) night_layer_show();
+    if (s_shot_light) lv_obj_clear_flag(s_nightlight, LV_OBJ_FLAG_HIDDEN);
+    app_ui_nav_dots_restore();
+    lv_refr_now(NULL);
+    s_shot_busy = false;
+}
+
 /* 夜间层布局（640×172,屏幕正中只有时间;电量柱已停用,NT_BATT_BARS=1 才有）。
  * 时间 = 160px 数字,行高 122;数字墨迹 ~75×120 占屏高 70%（192px 那版用户嫌太大不协调）。
  * 垂直位置:几何居中是 y=25,用户看真机两次都说"再高一点",每次 7px → 现在是 y=11（label 盒 11~133,数字墨迹 9~131）。
@@ -581,97 +641,254 @@ static void night_layer_create(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 天气页（U8,2026-12-23）:整页交给 JS 脚本
+/* 脚本页（U8,2026-12-23;2026-12-25 起一页一个脚本实例）:整页交给 JS 脚本
  *   第一版是"C 画左上'天气'标题 + 标题下面 640×138 的内容区";同日第三版用户看实物后嫌标题多余、
  *   要整页放开 → 标题去掉,内容区放大到整页 640×172（版式全由脚本画;第三版是用户从草图 A / B 里挑的 A）;
  *   同日第四版用户看真机嫌左下太挤 → 只改脚本简化版式（地名 / 当前温度 + 图标 / 湿度,旁边竖着 最高 /
  *   天气现象 / 最低,右 = 未来 5 个小时 48px 图标）,C 这边没再动。
- *   内容区是 app_js 的地盘——脚本运行时开机时把根容器挂进来（app_ui_js_host）;脚本顶层抛异常时这块
- *   是空的,运行时会在里面放一行提示;运行时根本没起来（app_js_init 失败）时也是空的,只有开机日志。
+ *   2026-12-25 起天气最多 4 页（页面 id 1~4,一个地点一页）、自定义最多 4 页（id 5~8,一个槽位一页）,
+ *   每页一个宿主容器（app_ui_js_host,按页面 id 取）;页面开机全建好,排进导航几页看设置（下面"页面顺序"）。
+ *   内容区是 app_js 的地盘——脚本运行时开机时把根容器挂进来;脚本顶层抛异常时这块是空的,运行时会在
+ *   里面放一行提示;运行时根本没起来（app_js_init 失败）时也是空的,只有开机日志。
  *   没有页名的一级页:页表里的 name 只作标识;横滑导航、页点仍归 app_ui_nav。 */
 /* ------------------------------------------------------------------ */
 _Static_assert(APP_UI_JS_HOST_W == 640 && APP_UI_JS_HOST_H == 172, "content area must fill the whole page");
 
-static lv_obj_t *s_js_host;                 /* 天气页内容区（脚本根容器的挂载点）= 整页 */
+static lv_obj_t *s_js_host[UI_PAGE_ID_COUNT];   /* 每个脚本页一个宿主（= 整页）,按页面 id 存 */
 
-static lv_obj_t *weather_create(void)
+static lv_obj_t *js_page_create(uint8_t page_id)
 {
     lv_obj_t *scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr, lv_color_hex(UI_COL_BG), 0);
     lv_obj_clear_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
-    s_js_host = lv_obj_create(scr);
-    lv_obj_set_size(s_js_host, APP_UI_JS_HOST_W, APP_UI_JS_HOST_H);
-    lv_obj_set_pos(s_js_host, 0, 0);
-    lv_obj_set_style_bg_opa(s_js_host, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(s_js_host, 0, 0);
-    lv_obj_set_style_radius(s_js_host, 0, 0);
-    lv_obj_set_style_pad_all(s_js_host, 0, 0);
+    lv_obj_t *host = lv_obj_create(scr);
+    lv_obj_set_size(host, APP_UI_JS_HOST_W, APP_UI_JS_HOST_H);
+    lv_obj_set_pos(host, 0, 0);
+    lv_obj_set_style_bg_opa(host, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(host, 0, 0);
+    lv_obj_set_style_radius(host, 0, 0);
+    lv_obj_set_style_pad_all(host, 0, 0);
     /* 不可点、不可滚:停在本页时横滑翻页照常,内容区不截触摸（脚本放的控件也都不响应点击） */
-    lv_obj_clear_flag(s_js_host, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(host, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    s_js_host[page_id] = host;
     return scr;
 }
 
-lv_obj_t *app_ui_js_host(void)
+/* 页表里的 create 不带参数:8 个脚本页各包一层,把自己的页面 id 传进去 */
+static lv_obj_t *js_create_w0(void) { return js_page_create(UI_PAGE_ID_WEATHER + 0); }
+static lv_obj_t *js_create_w1(void) { return js_page_create(UI_PAGE_ID_WEATHER + 1); }
+static lv_obj_t *js_create_w2(void) { return js_page_create(UI_PAGE_ID_WEATHER + 2); }
+static lv_obj_t *js_create_w3(void) { return js_page_create(UI_PAGE_ID_WEATHER + 3); }
+static lv_obj_t *js_create_c0(void) { return js_page_create(UI_PAGE_ID_CUSTOM + 0); }
+static lv_obj_t *js_create_c1(void) { return js_page_create(UI_PAGE_ID_CUSTOM + 1); }
+static lv_obj_t *js_create_c2(void) { return js_page_create(UI_PAGE_ID_CUSTOM + 2); }
+static lv_obj_t *js_create_c3(void) { return js_page_create(UI_PAGE_ID_CUSTOM + 3); }
+
+lv_obj_t *app_ui_js_host(int page_id)
 {
-    return s_js_host;
+    return (page_id >= 0 && page_id < UI_PAGE_ID_COUNT) ? s_js_host[page_id] : NULL;
 }
 
-/* ---- 天气页的上下滑 → 脚本（2026-12-24 第二步）----
+/* ---- 脚本页的上下滑 → 脚本（2026-12-24 第二步;2026-12-25 起所有脚本页共用这一套）----
  * 导航层把一级页上的上下滑交给"当前页注册的回调"（app_ui_nav_set_vertical_cb,主页卡片走的是同一条路）。
  * 这里不直接碰脚本运行时（依赖方向是 app_js → app_ui,反过来调要加钩子）,只往事件总线发一条
- * LL_EV_SWIPE:app_js 订阅它,在 js 任务里变成脚本的 swipe 事件,参数 {dir: 'up' | 'down', x, scr}。
+ * LL_EV_SWIPE:app_js 订阅它,只把这一条投给画在前台这一页上的那个脚本实例（按页面 id 认）,
+ * 在 js 任务里变成脚本的 swipe 事件,参数 {dir: 'up' | 'down', x, scr}。
  * 左右滑仍归导航层翻页;二级页期间导航层不转发（现状）。
  * 回调在 LVGL 任务里跑;on_show / on_hide 也可能从事件任务里被调（程序切页）,所以里面只登记函数指针。 */
 typedef struct {
     uint8_t dir;      /* 1 = 上滑（手指向上,LV_DIR_TOP）/ 2 = 下滑 */
-    uint8_t scr;      /* 第几屏天气（现在只有一屏 = 0） */
+    uint8_t page;     /* 前台这一页的页面 id（UI_PAGE_ID_*）:app_js 据此只投给画在这一页上的实例 */
     int16_t x;        /* 按下起点的 x */
 } swipe_msg_t;
 _Static_assert(sizeof(swipe_msg_t) == 4, "swipe payload must be 4 bytes (app_event.h)");
 
-static void weather_on_gesture(lv_dir_t dir, int32_t start_x)
+static void js_page_on_gesture(lv_dir_t dir, int32_t start_x)
 {
     swipe_msg_t msg = {
         .dir = (uint8_t)((dir == LV_DIR_TOP) ? 1 : 2),
-        .scr = (uint8_t)(app_ui_nav_current() - UI_PAGE_IDX_WEATHER),
+        .page = (uint8_t)app_ui_nav_current_id(),
         .x = (int16_t)start_x,
     };
     app_event_post(LL_EV_SWIPE, &msg, sizeof(msg), 0);
 }
 
-static void weather_on_hide(void)
+static void js_page_on_hide(void)
 {
     app_ui_nav_set_vertical_cb(NULL);                /* 注销:别的页的上下滑不进脚本 */
 }
 
-static void weather_on_show(void)
+static void js_page_on_show(void)
 {
-    app_ui_nav_set_vertical_cb(weather_on_gesture);  /* 天气页接管上下滑 */
+    app_ui_nav_set_vertical_cb(js_page_on_gesture);  /* 脚本页接管上下滑 */
 }
 
 /* ------------------------------------------------------------------ */
-/* 一级页面表（UI 跟踪 §1 顺序;2026-12-03 两改:闹钟迁入设置页 U7 → 8 页,
- * 取消夜灯页 U6 → 7 页;2026-12-14 声音迁入设置→声音面板 → 6 页,将来做白噪音再加回。
- * 2026-12-23 天气页换成真页面（整页交给 JS 脚本,页面上没有标题）;其余占位页随对应任务逐页替换） */
+/* 页面顺序（2026-12-25 起,页数可变;设计/自定义界面与脚本槽位设计.md §4.1）
+ *   主页 → 天气 ×N → 自定义 ×M → 沙漏 → 相册 → 提醒 → 设置。
+ *   N = 地点库里开着显示的地点数（1~4;一个都没开、读不到、解析不了 = 1,和原先一样一屏）,
+ *   M = 自定义槽位里有页面的个数（app_js 按"开关开着 + 板上脚本在"定了告诉这里,app_ui_set_custom_pages）。
+ *   地点库 = 脚本键值存储 js/locs（设备管理页写;格式 [{n, la, lo, s}],s 为真 = 显示）,这里经 app_storage
+ *   同步读（几毫秒）自己数 s 的个数;weather.js 取地点用的也是这份（第 5 小步起按 ui.slot 对号）。
+ *   地点库变了（LL_EV_STORE_CHANGED,键 locs）:事件任务里只置脏标志,由 LVGL 任务里的 1 秒定时器重排——
+ *   重排要拿 LVGL 锁、读存储,事件任务的栈小,不在那儿做。 */
+/* ------------------------------------------------------------------ */
+#define UI_LOCS_NS         "js"
+#define UI_LOCS_KEY        "locs"
+#define UI_LOCS_DEPTH_MAX  4      /* 这份 JSON 最深两层;超过的不解析（cJSON 递归,LVGL 任务栈只有 8KB,PROJECT_MEMORY #136） */
+#define UI_WX_PAGES_MAX    4
+
+static volatile bool s_order_dirty = false;
+static uint8_t s_order[UI_PAGE_ID_COUNT];
+static uint8_t s_custom_mask = 0;       /* 自定义槽位里有页面的位图（app_ui_set_custom_pages） */
+
+/* 嵌套深度检查:字符串里的括号不算（地名里带个括号是常事） */
+static bool json_depth_ok(const char *s)
+{
+    int depth = 0;
+    bool in_str = false;
+
+    for (; *s != '\0'; s++) {
+        if (in_str) {
+            if (*s == '\\' && s[1] != '\0') s++;
+            else if (*s == '"') in_str = false;
+            continue;
+        }
+        if (*s == '"') in_str = true;
+        else if (*s == '{' || *s == '[') {
+            if (++depth > UI_LOCS_DEPTH_MAX) return false;
+        } else if (*s == '}' || *s == ']') {
+            depth--;
+        }
+    }
+    return true;
+}
+
+/* 地点库里开着显示的地点数,1~4;读不到 / 坏了 = 1 */
+static int locs_shown_count(void)
+{
+    char *buf = heap_caps_malloc(APP_STORAGE_NVS_MAX_BLOB + 1, MALLOC_CAP_SPIRAM);
+    size_t len = APP_STORAGE_NVS_MAX_BLOB;
+    cJSON *locs = NULL;
+    int shown = 0;
+
+    if (buf == NULL)
+        return 1;
+    if (app_storage_nvs_get_blob(UI_LOCS_NS, UI_LOCS_KEY, buf, &len) == ESP_OK &&
+        len > 0 && len <= APP_STORAGE_NVS_MAX_BLOB) {
+        buf[len] = '\0';
+        if (json_depth_ok(buf))
+            locs = cJSON_Parse(buf);   /* 存储里的东西也过一道深度（脚本也写得进来,不一定是设备管理页拼的） */
+    }
+    heap_caps_free(buf);
+    if (cJSON_IsArray(locs)) {
+        const int n = cJSON_GetArraySize(locs);
+        for (int i = 0; i < n; i++) {
+            const cJSON *s = cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(locs, i), "s");
+            /* 设备管理页写的是数字 0/1（web_get_int 校验过）,脚本写的可能是 true / false:两种都认 */
+            if ((cJSON_IsBool(s) && cJSON_IsTrue(s)) || (cJSON_IsNumber(s) && s->valuedouble != 0.0))
+                shown++;
+        }
+    }
+    cJSON_Delete(locs);
+    return (shown >= 1) ? ((shown > UI_WX_PAGES_MAX) ? UI_WX_PAGES_MAX : shown) : 1;
+}
+
+/* 按设置拼出页面顺序,返回页数 */
+static int order_build(uint8_t *out)
+{
+    int n = 0;
+
+    out[n++] = UI_PAGE_ID_HOME;
+    const int wx = locs_shown_count();
+    for (int i = 0; i < wx; i++)
+        out[n++] = (uint8_t)(UI_PAGE_ID_WEATHER + i);
+    for (int i = 0; i < 4; i++)              /* 自定义槽位,按槽位号 */
+        if (s_custom_mask & (1u << i))
+            out[n++] = (uint8_t)(UI_PAGE_ID_CUSTOM + i);
+    out[n++] = UI_PAGE_ID_HOURGLASS;
+    out[n++] = UI_PAGE_ID_PHOTOS;
+    out[n++] = UI_PAGE_ID_REMINDERS;
+    out[n++] = UI_PAGE_ID_SETTINGS;
+    return n;
+}
+
+/* 按设置重排一遍（须持 LVGL 锁） */
+static void order_rebuild_now(void)
+{
+    uint8_t order[UI_PAGE_ID_COUNT];
+    app_ui_nav_rebuild(order, order_build(order));
+}
+
+/* LVGL 任务里:地点库变了就重排（最多晚 1 秒） */
+static void order_tick_cb(lv_timer_t *t)
+{
+    LV_UNUSED(t);
+    if (!s_order_dirty)
+        return;
+    s_order_dirty = false;
+    order_rebuild_now();
+}
+
+void app_ui_set_custom_pages(uint8_t mask)
+{
+    mask &= 0x0F;
+    if (mask == s_custom_mask)
+        return;
+    s_custom_mask = mask;
+    if (bsp_lcd_lock(200)) {              /* 调用方多半没拿锁（app_js 的开机 / 接口） */
+        order_rebuild_now();
+        bsp_lcd_unlock();
+    } else {
+        s_order_dirty = true;             /* 拿不到锁:1 秒内由定时器排 */
+    }
+}
+
+static void on_store_changed(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id);
+    /* 载荷是改了的键名（C 字符串）:只认地点库;事件任务栈小,这里只置标志 */
+    if (data == NULL || strcmp((const char *)data, UI_LOCS_KEY) != 0)
+        return;
+    s_order_dirty = true;
+}
+
+/* ------------------------------------------------------------------ */
+/* 一级页面表（2026-12-25 起按页面 id 排,开机全建好,显示顺序另给——见上面"页面顺序"）
+ * 页面 id 是稳定标识,和排在第几位无关（UI_PAGE_ID_*,app_ui_nav.h）;屏幕按 id 存,所以下标 = id。
+ * 历史:UI 跟踪 §1 的页数几经变化（闹钟迁入设置页 U7 → 8 页,取消夜灯页 U6 → 7 页,声音迁入设置 → 6 页）;
+ * 2026-12-23 天气页换成真页面（整页交给 JS 脚本,页面上没有标题）;其余占位页随对应任务逐页替换。 */
 /* ------------------------------------------------------------------ */
 static lv_obj_t *ph_reminders(void){ return app_ui_nav_placeholder("提醒",   LV_SYMBOL_LIST); }
 static lv_obj_t *ph_photos(void)   { return app_ui_nav_placeholder("相册",   LV_SYMBOL_IMAGE); }
 
-static const ui_page_def_t k_pages[UI_PAGE_COUNT] = {
-    { .name = "主页",  .create = home_v2_create, .on_show = home_v2_on_show, .on_hide = home_v2_on_hide },
-    { .name = "天气",  .create = weather_create, .on_show = weather_on_show, .on_hide = weather_on_hide },   /* 2026-12-23 U8:整页交给 JS 脚本,name 只作标识、不画出来;12-24 上下滑转给脚本 */
-    { .name = "沙漏",  .create = ui_hourglass_create, .on_show = ui_hourglass_on_show, .on_hide = ui_hourglass_on_hide },   /* 2026-12-03 闹钟迁入设置后升为第 3 页,UI_PAGE_IDX_HOURGLASS=2 不变 */
-    { .name = "相册",  .create = ph_photos },
-    { .name = "提醒",  .create = ph_reminders },
-    { .name = "设置",  .create = ui_settings_create, .on_show = ui_settings_on_show },   /* U7:显示/闹钟/网络/声音面板在内,新建闹钟与 WiFi 键盘为二级页 */
+static const ui_page_def_t k_pages[UI_PAGE_ID_COUNT] = {
+    [UI_PAGE_ID_HOME]      = { .id = UI_PAGE_ID_HOME, .name = "主页",  .create = home_v2_create, .on_show = home_v2_on_show, .on_hide = home_v2_on_hide },
+    /* 天气 ×4:一个地点一页,整页交给 JS 脚本;name 只作标识、不画出来;上下滑转给脚本（12-24） */
+    [UI_PAGE_ID_WEATHER + 0] = { .id = UI_PAGE_ID_WEATHER + 0, .name = "天气", .create = js_create_w0, .on_show = js_page_on_show, .on_hide = js_page_on_hide },
+    [UI_PAGE_ID_WEATHER + 1] = { .id = UI_PAGE_ID_WEATHER + 1, .name = "天气", .create = js_create_w1, .on_show = js_page_on_show, .on_hide = js_page_on_hide },
+    [UI_PAGE_ID_WEATHER + 2] = { .id = UI_PAGE_ID_WEATHER + 2, .name = "天气", .create = js_create_w2, .on_show = js_page_on_show, .on_hide = js_page_on_hide },
+    [UI_PAGE_ID_WEATHER + 3] = { .id = UI_PAGE_ID_WEATHER + 3, .name = "天气", .create = js_create_w3, .on_show = js_page_on_show, .on_hide = js_page_on_hide },
+    /* 自定义 ×4:一个槽位一页（第 6 小步起按开关排进去） */
+    [UI_PAGE_ID_CUSTOM + 0] = { .id = UI_PAGE_ID_CUSTOM + 0, .name = "自定义", .create = js_create_c0, .on_show = js_page_on_show, .on_hide = js_page_on_hide },
+    [UI_PAGE_ID_CUSTOM + 1] = { .id = UI_PAGE_ID_CUSTOM + 1, .name = "自定义", .create = js_create_c1, .on_show = js_page_on_show, .on_hide = js_page_on_hide },
+    [UI_PAGE_ID_CUSTOM + 2] = { .id = UI_PAGE_ID_CUSTOM + 2, .name = "自定义", .create = js_create_c2, .on_show = js_page_on_show, .on_hide = js_page_on_hide },
+    [UI_PAGE_ID_CUSTOM + 3] = { .id = UI_PAGE_ID_CUSTOM + 3, .name = "自定义", .create = js_create_c3, .on_show = js_page_on_show, .on_hide = js_page_on_hide },
+    [UI_PAGE_ID_HOURGLASS] = { .id = UI_PAGE_ID_HOURGLASS, .name = "沙漏",  .create = ui_hourglass_create, .on_show = ui_hourglass_on_show, .on_hide = ui_hourglass_on_hide },
+    [UI_PAGE_ID_PHOTOS]    = { .id = UI_PAGE_ID_PHOTOS, .name = "相册",  .create = ph_photos },
+    [UI_PAGE_ID_REMINDERS] = { .id = UI_PAGE_ID_REMINDERS, .name = "提醒",  .create = ph_reminders },
+    [UI_PAGE_ID_SETTINGS]  = { .id = UI_PAGE_ID_SETTINGS, .name = "设置",  .create = ui_settings_create, .on_show = ui_settings_on_show },   /* U7:显示/闹钟/网络/声音面板在内,新建闹钟与 WiFi 键盘为二级页 */
 };
 
 esp_err_t app_ui_init(void)
 {
     show_boot_logo();
-    /* 开机一律先进正常页面,夜间模式开着也要 30s 无操作才进（2026-12-07 用户定,不从 app_power 抢先判定） */
-    app_ui_nav_init(k_pages, UI_PAGE_COUNT);   /* 建 6 页+页点+手势,瞬时进主页 */
+    /* 开机一律先进正常页面,夜间模式开着也要 30s 无操作才进（2026-12-07 用户定,不从 app_power 抢先判定）。
+     * 页面全建好（13 页）,显示顺序按地点库排:1 个地点 = 6 页,和以前一样 */
+    const int n = order_build(s_order);
+    app_ui_nav_init(k_pages, UI_PAGE_ID_COUNT, s_order, n);
+    lv_timer_create(order_tick_cb, 1000, NULL);   /* 地点库变了的重排（最多晚 1 秒） */
     night_layer_create();                       /* 夜间模式整屏层:最先建,白层/横幅在其上 */
     nightlight_layer_create();                  /* 小夜灯白层:先于横幅建,横幅在其上 */
     banner_create_top();                        /* 响铃横幅挂 top layer + 常驻 1s 轮询 timer */
@@ -683,6 +900,7 @@ esp_err_t app_ui_init(void)
     app_event_subscribe(LL_EV_NET_STATE, on_net_state, NULL);
     app_event_subscribe(LL_EV_NIGHTLIGHT_STATE, on_nightlight, NULL);
     app_event_subscribe(LL_EV_NIGHT_MODE, on_night_mode, NULL);
+    app_event_subscribe(LL_EV_STORE_CHANGED, on_store_changed, NULL);   /* 地点库变了 → 重排页面 */
 
     /* 初值同步（2026-11-26 真机踩坑）:WiFi 可能在界面建好前就已连上（开机日志
      * got ip 3.3s / UI ready 5.3s——某次开机的样例值,随环境变化）,那次 NET_STATE
@@ -703,7 +921,7 @@ esp_err_t app_ui_init(void)
     lv_mem_monitor_t mon;
     lv_mem_monitor(&mon);
     ESP_LOGI(TAG, "UI ready: home v2(3-col) + swipe nav (%d pages) + night layer; lvgl pool free %u/%u, max block %u",
-             UI_PAGE_COUNT, (unsigned)mon.free_size, (unsigned)mon.total_size,
+             app_ui_nav_count(), (unsigned)mon.free_size, (unsigned)mon.total_size,
              (unsigned)mon.free_biggest_size);
     return ESP_OK;
 }

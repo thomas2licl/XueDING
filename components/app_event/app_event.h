@@ -48,7 +48,8 @@ typedef enum {
     LL_EV_GESTURE_STANDUP,    /* 竖放手势（仅沙漏页待机时发布） */
     LL_EV_GESTURE_SHAKE,      /* 晃动手势（事件保留,当前无发布者——原定的夜灯独立页已取消,手势识别为后续阶段） */
     LL_EV_SWIPE,              /* 一级页上的上下滑手势（app_ui 导航层发,2026-12-24;订阅者 = app_js → 脚本的 swipe 事件）。
-                               * 载荷 4 字节 = { 方向 uint8（1 上滑 / 2 下滑）, 第几屏 uint8, 按下起点 x int16 }。
+                               * 载荷 4 字节 = { 方向 uint8（1 上滑 / 2 下滑）, 前台页的页面 id uint8（UI_PAGE_ID_*,
+                               * 2026-12-25 起;app_js 只投给画在这一页上的实例）, 按下起点 x int16 }。
                                * 只有注册了竖向手势的页面（天气页）在前台时才发;左右滑是翻页,不发 */
 
     /* 存储 */
@@ -72,6 +73,14 @@ esp_err_t app_event_subscribe(ll_event_id_t id, esp_event_handler_t handler, voi
 
 /* 取消订阅 */
 esp_err_t app_event_unsubscribe(ll_event_id_t id, esp_event_handler_t handler);
+
+/* 按实例订阅 / 取消（2026-12-25,给 app_js 的多实例用）:同一个处理函数可以被多个订阅者各登记一次,靠 ctx 区分;
+ * 登记成功时 *inst 拿到句柄,取消时带上它。
+ * 上面两个走的是 esp_event 的 legacy 接口——同一事件、同一个处理函数再登记一次会把上一个的 ctx 覆盖掉、
+ * 还返回成功（PROJECT_MEMORY #137）,所以"一个处理函数、多份上下文"的订阅只能用这一对。 */
+esp_err_t app_event_subscribe_inst(ll_event_id_t id, esp_event_handler_t handler, void *ctx,
+                                   esp_event_handler_instance_t *inst);
+esp_err_t app_event_unsubscribe_inst(ll_event_id_t id, esp_event_handler_instance_t inst);
 
 /* 取事件 id 的可读名（日志用） */
 const char *app_event_name(ll_event_id_t id);

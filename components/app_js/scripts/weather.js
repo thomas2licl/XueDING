@@ -1,4 +1,9 @@
-// LocalLife 天气页 —— 内嵌默认脚本（板上 /store/js/main.js 存在时以它为准）
+// LocalLife 天气页 —— 内嵌的天气页脚本 weather.js（编进固件;2026-12-25 起不再有板上覆盖的那份,
+// 自定义界面走 /store/js/custom0~3.js 的 4 个槽位）
+//
+// 一个地点一屏（2026-12-25）:运行时开机起 4 个天气实例（wx0~wx3）,每个实例跑的就是这一份脚本,
+// 各自按 ui.slot（0~3）在地点库里认领"第 ui.slot 个开着显示的地点";认不到的实例空转——不取数,
+// 它那一页也不在导航里（页数由 C 按地点库排）。每个实例的 store 是自己一个目录,缓存互不干扰。
 //
 // 数据源 Open-Meteo:不用注册、不用 key（非商用免费;数据 CC BY 4.0,要求署名——产品化前要留意,
 // 见 设计/天气数据源选型.md）。
@@ -12,11 +17,12 @@
 
 // ---- 地点 ----
 // 板上有地点库（设备管理页存的 store 键 locs:[{ n 地名, la 纬度, lo 经度, s 是否显示 }]）时,
-// 用其中第一个开着"显示"的地点;没有地点库、或都没开显示,用下面这个默认地点。
-// 坐标两位小数——拼出来的网址不能超过 239 字节。（2026-12-24 起;一块屏只显示这一个地点,
-// 几个地点各占一屏是后面的事）
+// 这一屏显示其中第 ui.slot 个开着"显示"的地点;地点库一个都没开显示时,第 0 屏用下面这个默认地点,
+// 第 1~3 屏空转。认不到地点（home === null）就不取数、不显示。
+// 坐标两位小数——拼出来的网址不能超过 239 字节。
 const HOME = { name: '杭州 · 西湖区', lat: 30.27, lon: 120.13 };
-let home = HOME;       // 当前这个地点,开机时按地点库重定（见"开机"一节）
+const SLOT = ui.slot;  // 这一屏是第几屏（0~3）= 认领第几个开着显示的地点
+let home = null;       // 当前这个地点,开机时按地点库定（见"地点库"一节）;null = 这一屏空转
 let gen = 0;           // 换一次地点加一:在途的那两次取数是旧地点的,回来时对不上就丢掉
 
 const REFRESH_MS = 30 * 60 * 1000;                        // 有数据后多久刷新一次
@@ -114,21 +120,23 @@ function weekday(date, k) {
 }
 
 // ---- 地点库 ----
-// 第一个开着"显示"的地点;库不对（没存过、不是数组、条目缺字段）就用默认地点
+// 第 SLOT 个开着"显示"的地点（按库里顺序数,0 起）;库不对（没存过、不是数组、条目缺字段）当没有。
+// 第 0 屏一个都认不到时用默认地点;别的屏认不到返回 null（空转）
 function pickHome() {
   const list = parseJson(store.get(KEY_LOCS));
   if (Array.isArray(list)) {
+    let k = 0;
     for (let i = 0; i < list.length; i++) {
       const l = list[i];
       if (l && l.s && typeof l.n === 'string' && l.n &&
           typeof l.la === 'number' && typeof l.lo === 'number') {
-        return { name: l.n, lat: l.la, lon: l.lo };
+        if (k++ === SLOT) return { name: l.n, lat: l.la, lon: l.lo };
       }
     }
   }
-  return HOME;
+  return SLOT === 0 ? HOME : null;
 }
-function sameLoc(a, b) { return a.lat === b.lat && a.lon === b.lon; }
+function sameLoc(a, b) { return (a && b) ? (a.lat === b.lat && a.lon === b.lon) : (a === b); }   // 两个都空 = 没变（空转的屏还是空转）
 // 地名只有左栏顶上那一行（到分界线 270px,16px 字）:超出的不要
 function fitName(s) {
   let out = '';
@@ -140,6 +148,7 @@ function base() {
   return 'https://api.open-meteo.com/v1/forecast?latitude=' + home.lat + '&longitude=' + home.lon;
 }
 home = pickHome();
+console.log('slot ' + SLOT + (home ? ' -> ' + home.name : ' idle (no location)'));
 
 // ---- 界面框架（开机建一次,之后只改文字 / 图标 / 位置）----
 // 坐标以整页（640×172）左上角为原点
@@ -160,7 +169,7 @@ const HI_Y = 10, COND_Y = 63, LO_Y = 121;
 const LB64 = [3, 5, 2, 1, 1, 1, 3, 3, 2, 2];
 
 ui.rect({ x: SPLIT, y: 16, w: 1, h: 140, color: DIV });
-const nameL = ui.label({ x: LEFT, y: ROW_TOP, text: fitName(home.name), color: 'dim', font: 16 });   // 地名（换地点时改）
+const nameL = ui.label({ x: LEFT, y: ROW_TOP, text: home ? fitName(home.name) : '', color: 'dim', font: 16 });   // 地名（换地点时改）
 
 const TEMP_X0 = 12, DEG_X0 = 60, ICON_X0 = 120;      // 没有数据时大温度 / 度号 / 图标的位置（blank 回到这里）
 const temp = ui.label({ x: TEMP_X0, y: BIG_Y, text: '--', font: 64, color: 'dim' });   // 当前温度,64px 数字
@@ -325,7 +334,7 @@ function blank() {
   renderRight();
 }
 
-// 换地点:旧地点的数和缓存都不留,清屏重取
+// 换地点:旧地点的数和缓存都不留,清屏重取。nh 为 null = 这一屏的地点被摘掉了,空转
 function switchHome(nh) {
   home = nh;
   gen++;
@@ -333,8 +342,13 @@ function switchHome(nh) {
   days = null;
   last = null;
   fails = 0;
-  ui.set_text(nameL, fitName(home.name));
   blank();
+  if (!home) {
+    ui.set_text(nameL, '');
+    console.log('location -> (none, idle)');
+    return;
+  }
+  ui.set_text(nameL, fitName(home.name));
   setStatus('获取中…');
   console.log('location -> ' + home.name);
   refresh();
@@ -345,6 +359,7 @@ function refresh() {
   // 地点库变了而事件没送到时,这里兜底:和手上这个地点不一样就换过去,由那儿重新取
   const nh = pickHome();
   if (!sameLoc(nh, home)) { switchHome(nh); return; }
+  if (!home) return;                       // 这一屏空转:没有地点,不取
   if (net.state() !== 2) {
     if (!fresh) setStatus('联网后更新');
     return;
@@ -352,8 +367,10 @@ function refresh() {
   busy = true;
   if (!fresh) setStatus('获取中…');
   const g = gen;   // 这次取数属于当前这个地点;回来时地点已经换了就不要
-  // 两个请求一前一后发出。net.fetch 返回 false（这一下没发出去）时不会有回调,主请求的 busy 要自己收回来
-  const sent = net.fetch(base() + MAIN_Q, function (err, body) {
+  // 两个请求一前一后发出。net.fetch 返回 false（这一下没发出去）时不会有回调,主请求的 busy 要自己收回来;
+  // 名额满了（同时在途最多 8 个,别的屏同一刻也在取）它会抛异常,也按"这次没发出去"走退避重试
+  let sent = false;
+  try { sent = net.fetch(base() + MAIN_Q, function (err, body) {
     busy = false;
     if (g !== gen) { if (!fresh) refresh(); return; }   // 旧地点的:丢掉;手上没数据就按新地点再取
     if (err) { onFail(err); return; }
@@ -368,14 +385,14 @@ function refresh() {
     store.set(KEY_MAIN, body);           // 异步落盘,下次开机先显示它
     renderMain(d);
     console.log('weather ok: ' + r0(d.current.temperature_2m) + 'C, code ' + d.current.weather_code + ', body ' + body.length);
-  });
+  }); } catch (e) { console.log('fetch threw: ' + e); }
   if (!sent) {
     busy = false;
     onFail('offline');
     return;
   }
-  // 5 天数据只是锦上添花:失败了不重试,旧值留着,等下一轮
-  net.fetch(base() + DAY_Q, function (err, body) {
+  // 5 天数据只是锦上添花:失败了不重试（名额满了抛异常也一样）,旧值留着,等下一轮
+  try { net.fetch(base() + DAY_Q, function (err, body) {
     if (g !== gen) return;
     if (err) { console.log('days failed: ' + err); return; }
     const p = parseDays(parseJson(body));
@@ -384,13 +401,13 @@ function refresh() {
     store.set(KEY_DAY, body);
     renderToday();
     if (rightMode === 'days') renderDays();
-  });
+  }); } catch (e) { console.log('days fetch threw: ' + e); }
 }
 
 // ---- 开机:地点已按地点库定好;先显示上次存的那份（是当前这个地点的才用）,再联网刷新 ----
 
 const cachedLoc = parseJson(store.get(KEY_LOC));
-const cached = (cachedLoc && sameLoc(cachedLoc, home)) ? store.get(KEY_MAIN) : null;
+const cached = (home && cachedLoc && sameLoc(cachedLoc, home)) ? store.get(KEY_MAIN) : null;   // 空转的屏不用缓存
 if (cached) {
   const d = parseJson(cached);
   if (d && d.current && d.hourly) {
@@ -405,17 +422,25 @@ if (days && last && days[0].date !== last.current.time.slice(0, 10)) days = null
 renderToday();               // 没有 5 天数据时两格先留 "--"
 if (!fresh) setStatus('获取中…');
 
+// 开机错峰取数:有缓存的屏立刻刷;没缓存的屏按屏号错开 STAGGER_MS 再取——几个屏同一刻各发两个 HTTPS,
+// 刚连上的网还没稳（2026-12-25 实测:两屏同一刻发 4 个,开机头几秒里两个握手超时、两个响应超时）。
+// 只有开机的第一次走这里;之后 30 分钟一轮各屏自己计时,本来就错开着
+const STAGGER_MS = 2000;
+function kick() {
+  if (fresh || SLOT === 0) { refresh(); return; }
+  sys.setTimeout(refresh, SLOT * STAGGER_MS);
+}
 sys.on('netState', function (state) {
   console.log('net state -> ' + state);
-  if (state === 2) refresh();
+  if (state === 2) kick();
 });
 // 设备管理页改了地点库:C 发 storeChanged（参数是改了的键名）。显示的地点换了就整屏重取;
 // 地点没换、只是改了名（坐标一样）:只换地名那一行,数据不用重取
 sys.on('storeChanged', function (key) {
   if (key !== KEY_LOCS) return;
   const nh = pickHome();
-  if (sameLoc(nh, home)) {
-    if (nh.name !== home.name) {
+  if (sameLoc(nh, home)) {          // 认到的地点没变:空转的屏还是空转,只是改了名就换地名那一行
+    if (nh && nh.name !== home.name) {
       home = nh;
       ui.set_text(nameL, fitName(home.name));
     }
@@ -424,10 +449,10 @@ sys.on('storeChanged', function (key) {
   switchHome(nh);
 });
 sys.setInterval(refresh, REFRESH_MS);
-refresh();
+kick();
 
 // ---- 右栏上下滑:在"未来 5 个小时 / 未来 5 天"之间切换（2026-12-24,用户原话"在卡片的右边可以上下滑"）----
-// C 在天气页前台时把上下滑发成 swipe 事件,参数 { dir: 'up' | 'down', x: 按下起点的 x, scr: 第几屏 }。
+// C 在这一屏前台时把上下滑发给这一屏的实例（别的屏收不到）,参数 { dir: 'up' | 'down', x: 按下起点的 x, scr: 第几屏 }。
 // 起点在分隔线右边才算（左栏的上下滑不管）;上滑、下滑都是切到另一种;不记忆,开机回到小时。
 // 600ms 内只认第一条:一次长滑会被触摸芯片拆成多次按下、连着来两条手势,切两下等于没切
 const SWIPE_GAP_MS = 600;

@@ -13,8 +13,7 @@ extern "C" {
 lv_obj_t *ui_settings_create(void);
 void ui_settings_on_show(void);      /* 进页/pop 回来:刷新当前面板 */
 
-/* 本页在 nav 页表中的下标（第 6 页,下标 5;app_ui.c k_pages 同步） */
-#define UI_PAGE_IDX_SETTINGS   5
+/* 本页的页面 id = UI_PAGE_ID_SETTINGS（app_ui_nav.h）;2026-12-25 起页数可变,本页认 id 不认下标 */
 
 /* 设置页的分类下标（app_ui.c 里 k_cats 的顺序:显示 / 时间 / 闹钟 / 网络 / 声音）:别的模块改了哪一块就报哪个 */
 #define UI_SETTINGS_CAT_DISPLAY   0

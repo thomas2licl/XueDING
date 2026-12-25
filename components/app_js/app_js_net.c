@@ -8,7 +8,8 @@
  *                                   发出去了返回 true,取完在 js 任务里调 cb(err, body):
  *                                   成功 err = null、body 是字符串;失败 err 是错误描述、body = null。
  *                                   正文最多 8KB（超出截断）;连接和每次读写各 10 秒超时（不是整次的截止时间）;
- *                                   同时在途最多 4 个,其中 HTTPS 的上限见 NET_FETCH_HTTPS_MAX（现配置下也是 4）。
+ *                                   同时在途最多 8 个（所有脚本实例共用;2026-12-25 起,原 4 个）,第 9 个抛异常;
+ *                                   其中 HTTPS 的上限见 NET_FETCH_HTTPS_MAX（现配置下也是 8）。
  *
  * 取网页在一个临时任务里做,不占 js 任务的时间。这个任务的栈 12KB 放在 PSRAM（2026-12-23 起;xTaskCreateWithCaps,
  * PSRAM 不够时退回内部 RAM 栈）。它不碰 flash 驱动（证书包是编进固件的常量,经缓存读;HTTP / TLS / lwIP 不写 flash）,
@@ -16,18 +17,29 @@
  * 任务不能自己删自己（静态分配的栈 idle 任务不回收;IDF 的 vTaskDeleteWithCaps(NULL) 要另起临时任务收尸、失败还 abort）——
  * 它取完把自己挂起,由 js 任务处理结果时用 vTaskDeleteWithCaps() 删掉并当场回收栈和 TCB。
  * mbedTLS 的缓冲按本工程配置走 PSRAM（CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC,2026-12-23 起）,不占内部 RAM;
- * 这样一次取网页占的内部 RAM 只剩 HTTP 客户端的零碎,实测约 5KB（原先是约 47KB）。 */
+ * 这样一次取网页占的内部 RAM 只剩 HTTP 客户端的零碎,实测约 5KB（原先是约 47KB）。
+ *
+ * 多实例（2026-12-25）:请求槽位是所有脚本实例共用的,哪个实例发的请求,结果就投回哪个实例的作业队列、
+ * 在它的 js 任务里调回调（net_fetch_t 的 inst）。
+ *
+ * 域名解析要排队（2026-12-25）:lwIP 同时只容纳 4 个 DNS 请求（DNS_MAX_REQUESTS = DNS_TABLE_SIZE = 4,IDF 没有
+ * 对应的 Kconfig）,8 个取网页任务同一刻各查各的,第 5 个起当场失败（实测:8 个里挂 3 个,esp-tls 报 getaddrinfo 失败）。
+ * 所以取网页任务在连服务器之前先把域名串行解析一遍——第一个真查 DNS,后面的等它查完直接命中 lwIP 的缓存
+ * （命中缓存不占请求名额）,再交给 HTTP 客户端照常连。 */
 
 #include <string.h>
 #include <stdio.h>
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "freertos/idf_additions.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
+#include "lwip/netdb.h"
 
 #include "quickjs.h"
 #include "app_net.h"
@@ -36,20 +48,23 @@
 
 static const char *TAG = "app_js_net";
 
-#define NET_FETCH_SLOTS        4
+/* 同时在途的请求槽位:所有脚本实例共用。2026-12-25 从 4 提到 8（用户定,设计/自定义界面与脚本槽位设计.md §4.8）:
+ * 天气 4 屏同一刻各发 2 个就是 8 个。配套把 CONFIG_LWIP_MAX_SOCKETS 从 10 提到 16（sdkconfig.defaults:
+ * 这里 8 个 + 网页服务最多 5 个 = 13,留 3 个余量）。满了（第 9 个）照旧抛异常,由脚本自己处理。 */
+#define NET_FETCH_SLOTS        8
 /* 同时在途的 HTTPS 上限,随 mbedTLS 的内存放哪走（sdkconfig.defaults 的 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC）。
- * 连上网、对完时的内部空闲约 155KB。2026-12-23 同一份脚本、几版固件实测（正文读完、TLS 还连着那一刻的内部空闲）:
+ * 连上网、对完时的内部空闲约 140KB。2026-12-23 同一份脚本、几版固件实测（正文读完、TLS 还连着那一刻的内部空闲）:
  *  - mbedTLS 在内部 RAM、取网页任务栈也在内部 RAM（IDF 默认,2026-12-22 及之前的配置）:一个 HTTPS 之后剩约 108.7KB
  *    ——占约 47KB（任务栈与 HTTP 客户端约 15KB + mbedTLS 约 32KB）;两个同时剩约 64.3KB,再开第三个只剩十几KB → 上限 2。
  *  - mbedTLS 在 PSRAM、任务栈还在内部 RAM（2026-12-23 上午）:一个之后剩约 138.9KB——占约 17KB,其中 12KB 是任务栈。
  *  - mbedTLS 与任务栈都在 PSRAM（2026-12-23 定稿）:一个剩约 149.9KB、两个 145.1KB、三个 140.3KB、四个 135.8KB
- *    ——每个只占约 5KB,全是 HTTP 客户端的零碎 → 上限取 4,等于只受总槽位约束。PSRAM 那边每个在途的取网页
- *    另占 12KB 栈 + 8KB 正文缓冲,取完即回收（连取 21 次后 PSRAM 空闲回到原位,没漏）。
+ *    ——每个只占约 5KB,全是 HTTP 客户端的零碎。2026-12-25 名额提到 8 个:8 个同时在途估约 40KB 内部 RAM,够。
+ *    PSRAM 那边每个在途的取网页另占 12KB 栈 + 8KB 正文缓冲,取完即回收（连取 21 次后 PSRAM 空闲回到原位,没漏）。
  *    取着 HTTPS 写了 300 次 NVS,全部成功、数据正确（2026-12-23 实测）。
  * 纯 HTTP 不建 TLS,每个约 3KB。
  * TLS 的内存是任务起来之后才申请的,调 fetch 的那一刻看空闲量拦不住,所以按个数限。 */
 #ifdef CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC
-#define NET_FETCH_HTTPS_MAX    4
+#define NET_FETCH_HTTPS_MAX    8
 #else
 #define NET_FETCH_HTTPS_MAX    2
 #endif
@@ -64,6 +79,8 @@ static const char *TAG = "app_js_net";
 #define NET_FETCH_TASK_STACK   (12 * 1024)
 #define NET_FETCH_TASK_PRIO    1
 #define NET_URL_MAX            240
+#define NET_DNS_HOST_MAX       128   /* 主机名最长 127 字节（NET_URL_MAX 里已经放得下） */
+#define NET_DNS_BAD_MS         10000 /* 域名解析失败后这么久以内,同名主机不再排队等超时、直接判失败 */
 
 typedef struct {
     char url[NET_URL_MAX];
@@ -79,10 +96,118 @@ typedef struct {
     bool used;
     bool is_tls;
     uint8_t idx;
+    app_js_inst_t *inst;       /* 发这个请求的实例:结果投回它的作业队列 */
+    bool orphan;               /* 发起的实例停掉了:结果没人要,取网页任务自己收尾（见 fetch_worker 末尾） */
     app_js_cb_t *cb;
 } net_fetch_t;
 
 static net_fetch_t *s_fetch;
+
+/* 域名解析排队:同一时刻只有一个取网页任务在查 DNS（文件头有说明）。
+ * 失败记录只在持有这把锁时读写 */
+static SemaphoreHandle_t s_dns_mux;
+static char s_dns_bad_host[NET_DNS_HOST_MAX];
+static int64_t s_dns_bad_us;
+
+/* 从 URL 里取主机名:跳过 scheme,到端口（:）或路径（/）为止 */
+static bool url_host(const char *url, char *out, size_t cap)
+{
+    const char *p = strstr(url, "://");
+    const char *host;
+    size_t n;
+
+    p = (p != NULL) ? p + 3 : url;
+    host = p;
+    while (*p != '\0' && *p != ':' && *p != '/')
+        p++;
+    n = (size_t)(p - host);
+    if (n == 0 || n >= cap)
+        return false;
+    memcpy(out, host, n);
+    out[n] = '\0';
+    return true;
+}
+
+/* 解析一次域名,只为了把结果放进 lwIP 的缓存。地址类型照 HTTP 客户端那边要的（AF_UNSPEC:先 IPv4）,
+ * 这样它随后自己查的时候直接命中缓存、不占 DNS 请求名额 */
+static esp_err_t dns_warm(const char *url)
+{
+    char host[NET_DNS_HOST_MAX];
+    const struct addrinfo hints = { .ai_family = AF_UNSPEC };
+    struct addrinfo *res = NULL;
+    int rc;
+    int64_t now = esp_timer_get_time();
+
+    if (!url_host(url, host, sizeof(host)))
+        return ESP_ERR_INVALID_ARG;
+    if (s_dns_bad_host[0] != '\0' && strcmp(host, s_dns_bad_host) == 0 &&
+        now - s_dns_bad_us < (int64_t)NET_DNS_BAD_MS * 1000)
+        return ESP_FAIL;   /* 刚刚才失败过:不再一个个排队等一轮超时 */
+    rc = getaddrinfo(host, NULL, &hints, &res);
+    if (rc != 0 || res == NULL) {
+        strlcpy(s_dns_bad_host, host, sizeof(s_dns_bad_host));
+        s_dns_bad_us = now;
+        return ESP_FAIL;
+    }
+    freeaddrinfo(res);
+    s_dns_bad_host[0] = '\0';
+    return ESP_OK;
+}
+
+static esp_err_t dns_warm_serial(const char *url)
+{
+    esp_err_t err;
+
+    if (s_dns_mux == NULL)
+        return dns_warm(url);   /* 锁没建出来（不该发生）:退回各查各的 */
+    xSemaphoreTake(s_dns_mux, portMAX_DELAY);
+    err = dns_warm(url);
+    xSemaphoreGive(s_dns_mux);
+    return err;
+}
+
+/* 这个实例还有几个取网页在途（停实例时等它们用） */
+int app_js_net_inflight(const app_js_inst_t *in)
+{
+    int n = 0;
+
+    for (int i = 0; s_fetch != NULL && i < NET_FETCH_SLOTS; i++) {
+        if (s_fetch[i].used && !s_fetch[i].orphan && s_fetch[i].inst == in)
+            n++;
+    }
+    return n;
+}
+
+/* 等不及了:这个实例在途的取网页不再回传（回调句柄放掉——引擎随后就释放）,取网页任务回来自己收尾 */
+void app_js_net_detach(app_js_inst_t *in)
+{
+    for (int i = 0; s_fetch != NULL && i < NET_FETCH_SLOTS; i++) {
+        net_fetch_t *f = &s_fetch[i];
+        if (!f->used || f->orphan || f->inst != in)
+            continue;
+        app_js_cb_release(f->cb);
+        f->cb = NULL;
+        f->inst = NULL;
+        f->orphan = true;
+        ESP_LOGW(TAG, "fetch #%d detached (instance stopping)", i);
+    }
+}
+
+/* 孤儿取网页任务的收尸:取网页任务把栈在 PSRAM 的自己挂起后,这个一次性定时器（esp_timer 任务,内部 RAM 栈）
+ * 来删它并当场回收栈和 TCB。句柄直接放在这里,不经槽位（槽位已经被收回、可能被新请求占用） */
+typedef struct {
+    TaskHandle_t task;
+    esp_timer_handle_t timer;
+} fetch_reap_t;
+
+static void fetch_reap_cb(void *arg)
+{
+    fetch_reap_t *r = arg;
+
+    vTaskDeleteWithCaps(r->task);
+    esp_timer_delete(r->timer);   /* 一次性定时器已停,从回调里删是允许的 */
+    heap_caps_free(r);
+}
 
 /* 临时任务:取完投一条作业回 js 任务,然后自删 */
 static void fetch_worker(void *arg)
@@ -101,7 +226,14 @@ static void fetch_worker(void *arg)
     bool posted = false;
     int tries;
 
-    client = esp_http_client_init(&cfg);
+    /* 先串行把域名解析一遍（文件头有说明）,再交给 HTTP 客户端照常连 */
+    client = NULL;
+    if (dns_warm_serial(f->url) != ESP_OK) {
+        f->err = ESP_ERR_HTTP_CONNECT;   /* 和客户端自己连不上时报的是同一个错 */
+        f->internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    } else if ((client = esp_http_client_init(&cfg)) == NULL) {
+        f->err = ESP_FAIL;
+    }
     if (client != NULL) {
         f->err = esp_http_client_open(client, 0);
         if (f->err == ESP_OK) {
@@ -127,14 +259,31 @@ static void fetch_worker(void *arg)
         if (f->err == ESP_OK)
             esp_http_client_close(client);
         esp_http_client_cleanup(client);
-    } else {
-        f->err = ESP_FAIL;
     }
-    /* 结果必须投回 js 任务,槽位、回调、正文缓冲是在那边收回去的。队列满了不能丢——
+    /* 结果必须投回发请求的那个实例的 js 任务,槽位、回调、正文缓冲是在那边收回去的。队列满了不能丢——
      * 丢了这一槽就永远占着,漏两次 HTTPS 就再也发不出去。等 js 任务消化一下再投,最多等 1 秒 */
     f->stack_free = (uint32_t)uxTaskGetStackHighWaterMark(NULL);   /* 趁任务还在,量一下栈用到多深（返回字节数） */
+    if (f->orphan) {
+        /* 发起的实例停了:槽位现在就收回,自己等收尸（句柄用自己的,不经槽位——槽位可能已被新请求占用） */
+        TaskHandle_t me = xTaskGetCurrentTaskHandle();
+        heap_caps_free(f->body);
+        f->body = NULL;
+        f->used = false;
+        if (f->psram_stack) {
+            fetch_reap_t *r = heap_caps_calloc(1, sizeof(*r), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            const esp_timer_create_args_t args = { .callback = fetch_reap_cb, .arg = r, .name = "js_reap" };
+            if (r != NULL && esp_timer_create(&args, &r->timer) == ESP_OK) {
+                r->task = me;
+                esp_timer_start_once(r->timer, 100000);   /* 100ms 后来删自己 */
+                vTaskSuspend(NULL);
+            }
+            heap_caps_free(r);
+            ESP_LOGE(TAG, "fetch #%d orphan: reaper not created, stack leaked", f->idx);
+        }
+        vTaskDelete(NULL);
+    }
     for (tries = 0; tries < 50 && !posted; tries++) {
-        posted = app_js_post(APP_JS_JOB_FETCH, APP_JS_NO_SLOT, &f->idx, 1);
+        posted = app_js_post(f->inst, APP_JS_JOB_FETCH, APP_JS_NO_SLOT, &f->idx, 1);
         if (!posted)
             vTaskDelay(pdMS_TO_TICKS(20));
     }
@@ -149,15 +298,16 @@ static void fetch_worker(void *arg)
     vTaskDelete(NULL);
 }
 
-/* js 任务里调:把结果交给脚本的回调 */
-void app_js_net_fetch_done(int idx)
+/* 发请求的那个实例的 js 任务里调:把结果交给脚本的回调 */
+void app_js_net_fetch_done(app_js_inst_t *in, int idx)
 {
-    JSContext *ctx = app_js_ctx();
+    JSContext *ctx = (in != NULL) ? in->ctx : NULL;
     net_fetch_t *f;
     JSValue argv[2];
     char msg[48];
 
-    if (ctx == NULL || s_fetch == NULL || idx < 0 || idx >= NET_FETCH_SLOTS || !s_fetch[idx].used)
+    if (ctx == NULL || s_fetch == NULL || idx < 0 || idx >= NET_FETCH_SLOTS || !s_fetch[idx].used ||
+        s_fetch[idx].inst != in)
         return;
     f = &s_fetch[idx];
     /* 栈在 PSRAM 的取网页任务在这里删:vTaskDeleteWithCaps() 先挂起它、确认它不在运行,再删任务并当场回收栈和 TCB。
@@ -206,6 +356,8 @@ static JSValue net_fetch(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     (void)this_val;
     if (argc < 2 || !JS_IsFunction(ctx, argv[1]))
         return JS_ThrowTypeError(ctx, "fetch(url, cb): cb must be a function");
+    if (app_js_inst_of(ctx)->stopping)
+        return JS_ThrowInternalError(ctx, "script is stopping");
     url = JS_ToCStringLen2(ctx, &ulen, argv[0], 0);
     if (url == NULL)
         return JS_EXCEPTION;
@@ -242,7 +394,9 @@ static JSValue net_fetch(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     strlcpy(f->url, url, sizeof(f->url));
     JS_FreeCString(ctx, url);
 
-    f->cb = app_js_cb_hold(argv[1]);
+    f->inst = app_js_inst_of(ctx);
+    f->orphan = false;
+    f->cb = app_js_cb_hold(ctx, argv[1]);
     f->body = heap_caps_malloc(NET_FETCH_MAX_BODY + 1, MALLOC_CAP_SPIRAM);
     if (f->cb == NULL || f->body == NULL) {
         app_js_cb_release(f->cb);
@@ -308,9 +462,11 @@ bool app_js_net_register(JSContext *ctx)
 {
     JSValue global, obj;
 
-    if (s_fetch == NULL)
+    if (s_fetch == NULL) {
         s_fetch = heap_caps_calloc(NET_FETCH_SLOTS, sizeof(*s_fetch), MALLOC_CAP_SPIRAM);
-    if (s_fetch == NULL)
+        s_dns_mux = xSemaphoreCreateMutex();
+    }
+    if (s_fetch == NULL || s_dns_mux == NULL)
         return false;
 
     global = JS_GetGlobalObject(ctx);

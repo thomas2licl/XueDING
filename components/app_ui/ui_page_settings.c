@@ -239,7 +239,7 @@ void ui_settings_on_show(void)
 void ui_settings_external_change(int cat)
 {
     /* 二级页（新建闹钟 / WiFi 键盘）盖着时不动它底下的面板:pop 回来时 on_show 会刷 */
-    if (app_ui_nav_current() != UI_PAGE_IDX_SETTINGS || app_ui_nav_is_secondary()) return;
+    if (app_ui_nav_current_id() != UI_PAGE_ID_SETTINGS || app_ui_nav_is_secondary()) return;
     /* 只刷改了的那一块:正停在别的分类里（比如在网络面板里挑热点）时不去打扰 */
     if (cat != s_cur_cat) return;
     if (k_cats[s_cur_cat].refresh) k_cats[s_cur_cat].refresh();

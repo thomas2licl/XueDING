@@ -70,6 +70,22 @@ esp_err_t app_event_unsubscribe(ll_event_id_t id, esp_event_handler_t handler)
     return esp_event_handler_unregister(LL_EVENTS, (int32_t)id, handler);
 }
 
+/* 按实例登记:esp_event 的非 legacy 接口,处理函数相同、上下文不同的多个订阅各算一个,互不覆盖。
+ * 上面的 app_event_subscribe() 不行——它走 legacy 分支,同一事件、同一处理函数再登记一次会把上一个的
+ * ctx 换掉并返回成功（IDF esp_event.c: "handler already registered, overwriting";PROJECT_MEMORY #137） */
+esp_err_t app_event_subscribe_inst(ll_event_id_t id, esp_event_handler_t handler, void *ctx,
+                                   esp_event_handler_instance_t *inst)
+{
+    if (id >= LL_EV_MAX || inst == NULL) return ESP_ERR_INVALID_ARG;
+    return esp_event_handler_instance_register(LL_EVENTS, (int32_t)id, handler, ctx, inst);
+}
+
+esp_err_t app_event_unsubscribe_inst(ll_event_id_t id, esp_event_handler_instance_t inst)
+{
+    if (id >= LL_EV_MAX) return ESP_ERR_INVALID_ARG;
+    return esp_event_handler_instance_unregister(LL_EVENTS, (int32_t)id, inst);
+}
+
 const char *app_event_name(ll_event_id_t id)
 {
     if (id >= LL_EV_MAX) return "INVALID";

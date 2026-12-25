@@ -38,6 +38,13 @@ esp_err_t app_storage_file_write_append(const char *path, const void *data, size
 esp_err_t app_storage_file_read(const char *path, void *out, size_t *len);
 esp_err_t app_storage_file_delete(const char *path);
 esp_err_t app_storage_file_size(const char *path, size_t *size);
+/* 改名（2026-12-25,脚本键值存储搬文件用）:同目录内 <键>.tmp → <键>。LittleFS 的改名是原子的,
+ * 所以"先写 .tmp 再改名"= 要么是旧的一份、要么是新的整份,掉电不会留半截。源文件没有返回 NOT_FOUND */
+esp_err_t app_storage_file_rename(const char *from, const char *to);
+/* 原子的整文件写（异步,2026-12-25）:数据入队前拷进内部 RAM,storage_task 里写 <path>.tmp、再改名成 path,
+ * 两步在同一次执行里做完——排在它后面的读一定看到新值。返回 ESP_OK 只表示已入队,写失败只记日志
+ * （和 nvs_set_blob_async 一个路数）。值上限 APP_STORAGE_FILE_CHUNK。调用方:脚本 store.set */
+esp_err_t app_storage_file_write_async(const char *path, const void *data, size_t len);
 /* 建目录（如 "/store/js"）:只建一层,父目录必须已存在;已是目录视为成功。
  * file_write 不会自动建父目录,写新目录下的文件前要先调它（2026-12-22）。 */
 esp_err_t app_storage_dir_create(const char *path);

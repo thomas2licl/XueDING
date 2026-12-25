@@ -323,7 +323,7 @@ static void on_orientation(void *arg, esp_event_base_t base, int32_t id, void *d
 {
     LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id);
     const lv_display_rotation_t rot = *(const lv_display_rotation_t *)data;
-    if (app_ui_nav_current() != UI_PAGE_IDX_HOURGLASS) return;
+    if (app_ui_nav_current_id() != UI_PAGE_ID_HOURGLASS) return;
     const ll_timer_state_t st = app_timer_get_state();
     if (st == LL_TIMER_RUNNING || st == LL_TIMER_PAUSED) return;
 
@@ -343,8 +343,8 @@ static void on_fired(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     LV_UNUSED(arg); LV_UNUSED(base); LV_UNUSED(id); LV_UNUSED(data);
     if (bsp_lcd_lock(500)) {
-        if (app_ui_nav_current() != UI_PAGE_IDX_HOURGLASS) {
-            app_ui_nav_goto(UI_PAGE_IDX_HOURGLASS, true);
+        if (app_ui_nav_current_id() != UI_PAGE_ID_HOURGLASS) {
+            app_ui_nav_goto_id(UI_PAGE_ID_HOURGLASS, true);
         } else {
             s_last_ui_state = (ll_timer_state_t)-1;
             refresh_ui();

@@ -82,6 +82,7 @@ esp_err_t app_web_init(void)
     cfg.lru_purge_enable = true;               /* 会话满了淘汰最久没用的连接,不然不再接受新连接 */
     cfg.backlog_conn     = 2;
     cfg.max_uri_handlers = 10;
+    cfg.uri_match_fn = httpd_uri_match_wildcard;   /* 通配匹配:"/api/custom/" 后面按槽位号分派,一条路由（2026-12-25） */
 
     /* 路由:页面 + 各接口（接口都要先过密码,见 app_web_api.c） */
     const httpd_uri_t uris[] = {
@@ -91,8 +92,8 @@ esp_err_t app_web_init(void)
         { .uri = "/api/sound",   .method = HTTP_POST, .handler = app_web_api_sound,   .user_ctx = NULL },
         { .uri = "/api/alarms",  .method = HTTP_POST, .handler = app_web_api_alarms,  .user_ctx = NULL },
         { .uri = "/api/locs",    .method = HTTP_POST, .handler = app_web_api_locs,    .user_ctx = NULL },
-        { .uri = "/api/script",       .method = HTTP_POST, .handler = app_web_api_script,       .user_ctx = NULL },
-        { .uri = "/api/script/reset", .method = HTTP_POST, .handler = app_web_api_script_reset, .user_ctx = NULL },
+        { .uri = "/api/custom/*", .method = HTTP_ANY, .handler = app_web_api_custom,  .user_ctx = NULL },
+        { .uri = "/api/screenshot", .method = HTTP_GET, .handler = app_web_api_screenshot, .user_ctx = NULL },
     };
 
     const int heap_before = (int)esp_get_free_internal_heap_size();

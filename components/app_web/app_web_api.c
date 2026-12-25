@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "cJSON.h"
@@ -21,6 +22,8 @@
 #include "app_power.h"
 #include "app_storage.h"
 #include "app_voice.h"
+#include "app_ui.h"          /* app_ui_shot_*:截图 */
+#include "app_ui_nav.h"      /* 页面顺序（状态接口的 pages） */
 #include "bsp_lcd.h"
 #include "ui_page_settings.h"
 
@@ -170,28 +173,6 @@ static void web_refresh_settings(int cat)
     }
 }
 
-/* 传完 / 退回脚本后重启板子生效:先把应答发出去,过一秒再重启（一次性定时器的回调跑在 esp_timer 任务里,
- * 内部 RAM 栈）。这一秒也让 storage_task 手上排着的异步写落完 */
-#define WEB_REBOOT_DELAY_US   1000000
-
-static void web_reboot_cb(void *arg)
-{
-    (void)arg;
-    esp_restart();
-}
-
-static void web_reboot_later(void)
-{
-    const esp_timer_create_args_t args = {
-        .callback = web_reboot_cb,
-        .name = "web_reboot",
-    };
-    esp_timer_handle_t timer = NULL;
-    if (esp_timer_create(&args, &timer) != ESP_OK || esp_timer_start_once(timer, WEB_REBOOT_DELAY_US) != ESP_OK) {
-        esp_restart();   /* 定时器都建不出来就直接重启,应答发没发出去顾不上了 */
-    }
-}
-
 static bool web_authorized(httpd_req_t *req)
 {
     char got[64];
@@ -221,6 +202,22 @@ static cJSON *web_read_json(const char *key)
         len > 0 && len <= APP_STORAGE_NVS_MAX_BLOB) {
         buf[len] = '\0';
         if (web_json_depth_ok(buf)) out = cJSON_Parse(buf);   // 存储里的东西也过一道深度（脚本写的,不一定是自己拼的）
+    }
+    heap_caps_free(buf);
+    return out;
+}
+
+/* 同上,但读的是脚本存储文件（2026-12-25 起脚本的键值搬 LittleFS 文件;地点库 locs 还在 NVS,用上面那个） */
+static cJSON *web_read_json_file(const char *path)
+{
+    char *buf = heap_caps_malloc(APP_JS_STORE_VAL_MAX + 1, MALLOC_CAP_SPIRAM);
+    if (buf == NULL) return NULL;
+
+    size_t len = APP_JS_STORE_VAL_MAX;
+    cJSON *out = NULL;
+    if (app_storage_file_read(path, buf, &len) == ESP_OK && len > 0 && len <= APP_JS_STORE_VAL_MAX) {
+        buf[len] = '\0';
+        if (web_json_depth_ok(buf)) out = cJSON_Parse(buf);
     }
     heap_caps_free(buf);
     return out;
@@ -305,17 +302,40 @@ static cJSON *web_build_state(void)
     cJSON_AddNumberToObject(snd, "al", app_audio_get_vol(LL_AUDIO_ALARM));
     cJSON_AddNumberToObject(snd, "voice", app_voice_get_sensitivity());
 
-    /* script:当前脚本来自固件还是板上,多大 */
-    const char *src = NULL;
-    size_t slen = 0;
-    app_js_script_info(&src, &slen);
-    cJSON *scr = cJSON_AddObjectToObject(root, "script");
-    if (scr == NULL) goto fail;
-    cJSON_AddStringToObject(scr, "src", src != NULL ? src : "none");
-    cJSON_AddNumberToObject(scr, "size", slen);
+    /* pages:现在排进导航的页,按前后顺序 [{id, name}]（2026-12-25;截图接口的 page 参数用这里的 id） */
+    cJSON *pages = cJSON_AddArrayToObject(root, "pages");
+    if (pages == NULL) goto fail;
+    for (int i = 0; i < app_ui_nav_count(); i++) {
+        cJSON *p = cJSON_CreateObject();
+        cJSON_AddNumberToObject(p, "id", app_ui_nav_page_id(i));
+        cJSON_AddStringToObject(p, "name", app_ui_nav_page_name(i) ? app_ui_nav_page_name(i) : "?");
+        cJSON_AddItemToArray(pages, p);
+    }
 
-    /* wx:天气脚本最近一次存的缓存（js/wx）里的当前天气;没有缓存就是 null */
-    cJSON *wx_all = web_read_json("wx");
+    /* custom:4 个自定义界面槽位,四项恒有 [{slot, size 板上脚本字节数（0 = 空槽位）, on 开关, run 实例在不在跑,
+     * error 最近一次出错的首行（没有 = null）}]（2026-12-25） */
+    cJSON *custom = cJSON_AddArrayToObject(root, "custom");
+    if (custom == NULL) goto fail;
+    for (int k = 0; k < APP_JS_CUSTOM_SLOTS; k++) {
+        char path[48], err[160];          /* 出错首行在实例里最多 159 字节（app_js_internal.h 的 APP_JS_ERR_MAX） */
+        size_t size = 0;
+        if (app_js_custom_path(path, sizeof(path), k) != ESP_OK || app_storage_file_size(path, &size) != ESP_OK)
+            size = 0;                     /* 没有脚本 = 空槽位 */
+        cJSON *c = cJSON_CreateObject();
+        if (c == NULL) goto fail;
+        cJSON_AddNumberToObject(c, "slot", k);
+        cJSON_AddNumberToObject(c, "size", (double)size);
+        cJSON_AddBoolToObject(c, "on", (app_js_custom_mask() & (1u << k)) != 0);
+        cJSON_AddBoolToObject(c, "run", app_js_custom_running(k));
+        if (app_js_custom_error(k, err, sizeof(err))) cJSON_AddStringToObject(c, "error", err);
+        else cJSON_AddNullToObject(c, "error");
+        cJSON_AddItemToArray(custom, c);
+    }
+
+    /* wx:天气脚本最近一次存的缓存（第 0 屏,文件 /store/js/wx0/wx）里的当前天气;没有缓存就是 null */
+    char wx_path[64];
+    cJSON *wx_all = (app_js_store_path(wx_path, sizeof(wx_path), "wx0", "wx") == ESP_OK)
+                    ? web_read_json_file(wx_path) : NULL;
     const cJSON *cur = (wx_all != NULL) ? cJSON_GetObjectItem(wx_all, "current") : NULL;
     if (cur != NULL) {
         const cJSON *t = cJSON_GetObjectItem(cur, "temperature_2m");
@@ -521,30 +541,115 @@ esp_err_t app_web_api_locs(httpd_req_t *req)
     return web_reply_ok(req);
 }
 
-esp_err_t app_web_api_script(httpd_req_t *req)
+/* ---- 自定义界面槽位 /api/custom/<X>[…]（2026-12-25;一条通配路由,按方法和最后一段分派）----
+ * 接口说明见 app_web_api.h。当场生效（2026-12-25 第 7 小步起;前一小步是改完重启）:
+ * 传脚本 → 开着的那一槽当场换成新脚本;删脚本 → 在跑的先停;拨开关 → 起实例 / 停实例,页面和页点跟着进出导航。
+ * 停一个实例要等它的在途取网页收干净,最多 25 秒（平时几百毫秒）——这个请求就等那么久,页面转圈 */
+
+/* 解析 /api/custom/<X> 或 /api/custom/<X>/on:槽位号放 *slot,是不是开关放 *is_on;路径不对返回 false */
+static bool web_custom_parse(httpd_req_t *req, int *slot, bool *is_on)
 {
+    const char *p = req->uri + strlen("/api/custom/");
+    char *end = NULL;
+    const long x = strtol(p, &end, 10);
+
+    if (end == p || x < 0 || x >= APP_JS_CUSTOM_SLOTS) return false;
+    *slot = (int)x;                     /* 2026-12-25 上板踩过:这一行漏了,传到哪个槽位都进槽位 0 */
+    if (*end == '\0') { *is_on = false; return true; }
+    if (strcmp(end, "/on") == 0) { *is_on = true; return true; }
+    return false;
+}
+
+esp_err_t app_web_api_custom(httpd_req_t *req)
+{
+    int slot = 0;
+    bool is_on = false;
+    char path[48], tmp[52];
+    esp_err_t err;
+
     if (!web_authorized(req)) return web_reply_error(req, "401 Unauthorized", "unauthorized");
-    if (req->content_len == 0) return web_reply_error(req, "400 Bad Request", "empty script");
-    if (req->content_len > APP_JS_SCRIPT_MAX_BYTES) {
-        /* 超过加载那头的上限:传上去也不会用。没读完的正文 httpd 在请求结束后自己丢弃 */
-        return web_reply_error(req, "413 Payload Too Large", "too large");
+    if (!web_custom_parse(req, &slot, &is_on)) return web_reply_error(req, "404 Not Found", "bad slot");
+    err = app_js_custom_path(path, sizeof(path), slot);
+    if (err != ESP_OK) return web_reply_error(req, "500 Internal Server Error", "path");
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+
+    if (req->method == HTTP_GET && !is_on) {
+        /* 读回:文件先整个读进 PSRAM,再一次发（text/plain） */
+        size_t size = 0;
+        err = app_storage_file_size(path, &size);
+        if (err == ESP_ERR_NOT_FOUND) return web_reply_error(req, "404 Not Found", "empty slot");
+        if (err != ESP_OK || size > APP_JS_SCRIPT_MAX_BYTES) {
+            return web_reply_error(req, "500 Internal Server Error", esp_err_to_name(err));
+        }
+        char *buf = heap_caps_malloc(size + 1, MALLOC_CAP_SPIRAM);
+        if (buf == NULL) return web_reply_error(req, "500 Internal Server Error", "no memory");
+        size_t got = size;
+        err = app_storage_file_read(path, buf, &got);
+        if (err != ESP_OK) {
+            heap_caps_free(buf);
+            return web_reply_error(req, "500 Internal Server Error", "read failed");
+        }
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        httpd_resp_set_type(req, HTTPD_TYPE_TEXT);
+        err = httpd_resp_send(req, buf, (ssize_t)got);
+        heap_caps_free(buf);
+        return err;
     }
 
-    /* 目录要在（板子第一次上传时还没有）;已有同名文件清空重写 */
-    esp_err_t err = app_storage_dir_create(APP_JS_SCRIPT_DIR);
+    if (req->method == HTTP_DELETE && !is_on) {
+        err = app_js_custom_stop(slot);        /* 在跑的先停:页面退出导航、栈和引擎收回 */
+        if (err != ESP_OK) return web_reply_error(req, "500 Internal Server Error", "stop failed");
+        err = app_js_custom_delete(slot);
+        if (err != ESP_OK) return web_reply_error(req, "500 Internal Server Error", "delete failed");
+        app_js_custom_set_switch(slot, false); /* 脚本都没了,开关也关掉（不然留着"开着却没脚本"的空槽位） */
+        ESP_LOGI(TAG, "custom %d deleted", slot);
+        return web_reply_ok(req);
+    }
+
+    if (req->method != HTTP_POST) return web_reply_error(req, "405 Method Not Allowed", "bad method");
+
+    if (is_on) {
+        /* 拨开关:{"on":true|false}。槽位没有脚本时不许开（设备管理页上这种槽位的开关置灰,这里是兜底） */
+        cJSON *body = web_read_body_json(req, WEB_BODY_SET_MAX);
+        if (body == NULL) return ESP_OK;
+        int on = 0;
+        const bool ok = cJSON_IsObject(body) && web_get_int(body, "on", 0, 1, &on);
+        cJSON_Delete(body);
+        if (!ok) return web_reply_error(req, "400 Bad Request", "bad request");
+        size_t size = 0;
+        if (on && app_storage_file_size(path, &size) != ESP_OK) {
+            return web_reply_error(req, "400 Bad Request", "no script in this slot");
+        }
+        err = app_js_custom_set_switch(slot, on != 0);
+        if (err != ESP_OK) return web_reply_error(req, "500 Internal Server Error", "store failed");
+        /* 开 = 现在就起一个实例（和开机起一样）,页面进导航;关 = 停掉,页面退出导航 */
+        err = on ? app_js_custom_start(slot) : app_js_custom_stop(slot);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "custom %d %s failed: %s", slot, on ? "start" : "stop", esp_err_to_name(err));
+            return web_reply_error(req, "500 Internal Server Error", on ? "start failed" : "stop failed");
+        }
+        ESP_LOGI(TAG, "custom %d switch %s", slot, on ? "on" : "off");
+        return web_reply_ok(req);
+    }
+
+    /* 上传:正文就是脚本。先写 .tmp,收完改名成正式文件;写失败删掉半截的 .tmp */
+    if (req->content_len == 0) return web_reply_error(req, "400 Bad Request", "empty script");
+    if (req->content_len > APP_JS_SCRIPT_MAX_BYTES) {
+        return web_reply_error(req, "413 Payload Too Large", "too large");   /* 没读完的正文 httpd 在请求结束后自己丢弃 */
+    }
+    err = app_storage_dir_create(APP_JS_SCRIPT_DIR);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         return web_reply_error(req, "500 Internal Server Error", "no script dir");
     }
-    err = app_storage_file_write_begin(APP_JS_SCRIPT_PATH);
+    err = app_storage_file_write_begin(tmp);
     if (err != ESP_OK) return web_reply_error(req, "500 Internal Server Error", "file create failed");
 
-    /* 一边收一边分块写:每块 ≤4KB。内部 RAM 峰值约 8KB——这边的接收缓冲,加上存储请求里拷的那一份 */
+    /* 一边收一边分块写:每块 ≤4KB,内部 RAM 峰值约 8KB（接收缓冲 + 存储请求里拷的那一份） */
     char *chunk = heap_caps_malloc(APP_STORAGE_FILE_CHUNK, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (chunk == NULL) {
-        app_storage_file_delete(APP_JS_SCRIPT_PATH);
+        app_storage_file_delete(tmp);
         return web_reply_error(req, "500 Internal Server Error", "no memory");
     }
-
     size_t left = req->content_len;
     int timeouts = 0;
     while (left > 0 && err == ESP_OK) {
@@ -556,35 +661,80 @@ esp_err_t app_web_api_script(httpd_req_t *req)
             break;
         }
         timeouts = 0;
-        err = app_storage_file_write_append(APP_JS_SCRIPT_PATH, chunk, (size_t)n);
+        err = app_storage_file_write_append(tmp, chunk, (size_t)n);
         left -= (size_t)n;
     }
     heap_caps_free(chunk);
-
+    if (err == ESP_OK)
+        err = app_storage_file_rename(tmp, path);   /* 收完了才改名:板上的脚本要么是旧的一份、要么是新的整份 */
     if (err != ESP_OK) {
-        /* 半个文件不能留（下次开机会跑半截脚本）:删掉,板上就没有脚本、回到固件内嵌的 */
-        app_storage_file_delete(APP_JS_SCRIPT_PATH);
-        ESP_LOGE(TAG, "script upload failed: %s", esp_err_to_name(err));
+        app_storage_file_delete(tmp);
+        ESP_LOGE(TAG, "custom %d upload failed: %s", slot, esp_err_to_name(err));
         return web_reply_error(req, "500 Internal Server Error", "write failed");
     }
-
-    ESP_LOGI(TAG, "script uploaded: %u B, rebooting", (unsigned)req->content_len);
-    const esp_err_t rerr = web_reply_ok(req);
-    web_reboot_later();
-    return rerr;
+    ESP_LOGI(TAG, "custom %d uploaded: %u B", slot, (unsigned)req->content_len);
+    /* 开关开着:现在就换成新脚本（停掉旧的、按新文件起）;关着:只存着 */
+    if (app_js_custom_running(slot))
+        err = app_js_custom_restart(slot);
+    else if (app_js_custom_mask() & (1u << slot))
+        err = app_js_custom_start(slot);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "custom %d start failed: %s", slot, esp_err_to_name(err));
+        return web_reply_error(req, "500 Internal Server Error", "start failed");
+    }
+    return web_reply_ok(req);
 }
 
-esp_err_t app_web_api_script_reset(httpd_req_t *req)
+/* GET /api/screenshot?page=<页面 id>:整屏截图（顺序见 app_ui.h 的 app_ui_shot_*）。
+ * 拿帧的方法照 main/snapshot.c:持锁整帧重画、拷显示缓冲。两段持锁之间锁外等 150ms 让脚本的界面队列应用完 */
+esp_err_t app_web_api_screenshot(httpd_req_t *req)
 {
-    if (!web_authorized(req)) return web_reply_error(req, "401 Unauthorized", "unauthorized");
+    char query[32], val[8];
+    int page = -1;
+    void *buf;
+    size_t got = 0;
 
-    const esp_err_t err = app_storage_file_delete(APP_JS_SCRIPT_PATH);
-    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
-        return web_reply_error(req, "500 Internal Server Error", "delete failed");
+    if (!web_authorized(req)) return web_reply_error(req, "401 Unauthorized", "unauthorized");
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "page", val, sizeof(val)) == ESP_OK)
+        page = atoi(val);
+    if (page >= 0 && app_ui_nav_pos_of(page) < 0)
+        return web_reply_error(req, "404 Not Found", "page not shown");
+
+    buf = heap_caps_malloc(APP_UI_SHOT_BYTES, MALLOC_CAP_SPIRAM);
+    if (buf == NULL) return web_reply_error(req, "500 Internal Server Error", "no memory");
+
+    if (!bsp_lcd_lock(1000)) {
+        heap_caps_free(buf);
+        return web_reply_error(req, "503 Service Unavailable", "display busy");
+    }
+    app_ui_shot_begin(page);
+    bsp_lcd_unlock();
+    vTaskDelay(pdMS_TO_TICKS(150));
+    /* 这一段必须走到 end:拿锁多等一会儿（显示任务每帧只持锁几毫秒） */
+    if (!bsp_lcd_lock(5000)) {
+        heap_caps_free(buf);
+        ESP_LOGE(TAG, "screenshot: lvgl lock timeout, layers left hidden");
+        return web_reply_error(req, "503 Service Unavailable", "display busy");
+    }
+    got = app_ui_shot_capture(buf, APP_UI_SHOT_BYTES);
+    app_ui_shot_end();
+    bsp_lcd_unlock();
+    if (got == 0) {
+        heap_caps_free(buf);
+        return web_reply_error(req, "500 Internal Server Error", "capture failed");
     }
 
-    ESP_LOGI(TAG, "script reset to embedded, rebooting");
-    const esp_err_t rerr = web_reply_ok(req);
-    web_reboot_later();
-    return rerr;
+    httpd_resp_set_status(req, "200 OK");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_type(req, HTTPD_TYPE_OCTET);
+    httpd_resp_set_hdr(req, "X-Width", "640");
+    httpd_resp_set_hdr(req, "X-Height", "172");
+    httpd_resp_set_hdr(req, "X-Stride", "1280");
+    httpd_resp_set_hdr(req, "X-Format", "rgb565le");
+    httpd_resp_set_hdr(req, "X-Page", (page >= 0) ? val : "current");
+    ESP_LOGI(TAG, "screenshot: page %d, %u B", page, (unsigned)got);
+    const esp_err_t err = httpd_resp_send(req, buf, (ssize_t)got);
+    heap_caps_free(buf);
+    return err;
 }

@@ -9,6 +9,7 @@
 
 #include <stdbool.h>
 #include <string.h>
+#include <stdio.h>
 #include <errno.h>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -50,6 +51,8 @@ typedef enum {
     STORAGE_OP_FS_DELETE,
     STORAGE_OP_FS_SIZE,         /* 查文件大小（不存在返回 ESP_ERR_NOT_FOUND） */
     STORAGE_OP_FS_MKDIR,        /* 建目录（已是目录视为成功） */
+    STORAGE_OP_FS_RENAME,       /* 改名:path → path2 */
+    STORAGE_OP_FS_WRITE_ATOMIC, /* 原子整文件写:写 path.tmp 再改名成 path（2026-12-25） */
 } storage_op_t;
 
 typedef struct {
@@ -57,6 +60,7 @@ typedef struct {
     char ns[NVS_NS_NAME_MAX_SIZE];
     char key[NVS_KEY_NAME_MAX_SIZE];
     char path[STORAGE_FS_PATH_MAX];   /* FS 类请求:完整 VFS 路径（/store/…） */
+    char path2[STORAGE_FS_PATH_MAX];  /* 只有改名用:目标路径 */
     uint8_t *buf;                 /* 内部 RAM：FS/NVS 实际读写的数据 */
     size_t len;                   /* set/write: 数据长度；get/read: 输出容量 */
     size_t actual_len;            /* get/read: 返回的实际长度 */
@@ -241,6 +245,27 @@ static void storage_execute_fs(storage_request_t *req)
               ? ESP_OK : ESP_FAIL;
         break;
     }
+    case STORAGE_OP_FS_RENAME:
+        err = (rename(req->path, req->path2) == 0) ? ESP_OK : ESP_ERR_NOT_FOUND;
+        break;
+    case STORAGE_OP_FS_WRITE_ATOMIC: {
+        /* 先写 <path>.tmp 再改名:LittleFS 改名是原子的,掉电最坏留一个 .tmp（读的时候不理它,
+         * 下次写同名键时覆盖）。写坏了就把 .tmp 删掉,不留半截 */
+        char tmp[STORAGE_FS_PATH_MAX + 8];   /* path 最多 63 字符 + ".tmp" */
+        strlcpy(tmp, req->path, sizeof(tmp));
+        strlcat(tmp, ".tmp", sizeof(tmp));
+        FILE *f = fopen(tmp, "wb");
+        if (f == NULL) { req->result = ESP_ERR_NOT_FOUND; return; }
+        const size_t n = fwrite(req->buf, 1, req->len, f);
+        err = (n == req->len) ? ESP_OK : ESP_FAIL;
+        if (fclose(f) != 0 && err == ESP_OK) err = ESP_FAIL;
+        if (err == ESP_OK) {
+            err = (rename(tmp, req->path) == 0) ? ESP_OK : ESP_FAIL;
+        }
+        if (err != ESP_OK)
+            remove(tmp);
+        break;
+    }
     default:
         err = ESP_ERR_INVALID_ARG;
         break;
@@ -283,12 +308,16 @@ static esp_err_t storage_fs_init(void)
 static void storage_complete_request(storage_request_t *req)
 {
     if (req->done == NULL) {
-        if (req->result == ESP_OK) {
-            ESP_LOGI(TAG, "async nvs write done: %s/%s (%u B)",
-                     req->ns, req->key, (unsigned)req->len);
+        /* 异步请求:没人等结果,成败只记日志 */
+        if (req->op == STORAGE_OP_FS_WRITE_ATOMIC) {
+            if (req->result == ESP_OK)
+                ESP_LOGI(TAG, "async file write done: %s (%u B)", req->path, (unsigned)req->len);
+            else
+                ESP_LOGE(TAG, "async file write failed: %s: %s", req->path, esp_err_to_name(req->result));
+        } else if (req->result == ESP_OK) {
+            ESP_LOGI(TAG, "async nvs write done: %s/%s (%u B)", req->ns, req->key, (unsigned)req->len);
         } else {
-            ESP_LOGE(TAG, "async nvs write failed: %s/%s: %s",
-                     req->ns, req->key, esp_err_to_name(req->result));
+            ESP_LOGE(TAG, "async nvs write failed: %s/%s: %s", req->ns, req->key, esp_err_to_name(req->result));
         }
         storage_request_free(req);
         return;
@@ -350,10 +379,13 @@ static void storage_task(void *arg)
         case STORAGE_OP_FS_DELETE:
         case STORAGE_OP_FS_SIZE:
         case STORAGE_OP_FS_MKDIR:
+        case STORAGE_OP_FS_RENAME:
+        case STORAGE_OP_FS_WRITE_ATOMIC:
             if (s_fs_ready) storage_execute_fs(req);
             else req->result = ESP_ERR_INVALID_STATE;
-            /* 写 / 删 / 建目录会改变余量,顺手刷新缓存（读和查大小不会） */
-            if (s_fs_ready && req->op != STORAGE_OP_FS_READ && req->op != STORAGE_OP_FS_SIZE)
+            /* 写 / 删 / 建目录 / 改名会改变余量,顺手刷新缓存（读和查大小不会;改名本身不改,原子写里含写） */
+            if (s_fs_ready && req->op != STORAGE_OP_FS_READ && req->op != STORAGE_OP_FS_SIZE &&
+                req->op != STORAGE_OP_FS_RENAME)
                 storage_fs_refresh_info();
             break;
         default:
@@ -690,6 +722,35 @@ esp_err_t app_storage_dir_create(const char *path)
     storage_request_t *req = storage_fs_request_alloc(STORAGE_OP_FS_MKDIR,
                                                       path, 0, true);
     if (req == NULL) return ESP_ERR_NO_MEM;
+    return storage_fs_submit(req);
+}
+
+esp_err_t app_storage_file_rename(const char *from, const char *to)
+{
+    esp_err_t err = storage_fs_validate_path(from);
+    if (err != ESP_OK) return err;
+    err = storage_fs_validate_path(to);
+    if (err != ESP_OK) return err;
+
+    storage_request_t *req = storage_fs_request_alloc(STORAGE_OP_FS_RENAME,
+                                                      from, 0, true);
+    if (req == NULL) return ESP_ERR_NO_MEM;
+    strlcpy(req->path2, to, sizeof(req->path2));
+    return storage_fs_submit(req);
+}
+
+esp_err_t app_storage_file_write_async(const char *path, const void *data, size_t len)
+{
+    esp_err_t err = storage_fs_validate_path(path);
+    if (err != ESP_OK) return err;
+    if (data == NULL || len == 0 || len > APP_STORAGE_FILE_CHUNK) {
+        return (len > APP_STORAGE_FILE_CHUNK) ? ESP_ERR_INVALID_SIZE : ESP_ERR_INVALID_ARG;
+    }
+
+    storage_request_t *req = storage_fs_request_alloc(STORAGE_OP_FS_WRITE_ATOMIC,
+                                                      path, len, false);
+    if (req == NULL) return ESP_ERR_NO_MEM;
+    memcpy(req->buf, data, len);   /* PSRAM 数据不直接进 flash 驱动（契约①③） */
     return storage_fs_submit(req);
 }
 

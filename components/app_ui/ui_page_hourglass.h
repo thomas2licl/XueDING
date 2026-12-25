@@ -7,14 +7,11 @@
 extern "C" {
 #endif
 
-/* 沙漏页（一级页 3/6,U5）——设置态档位/运行态漏沙联动;翻转启动（本页待机时） */
+/* 沙漏页（一级页,U5）——设置态档位/运行态漏沙联动;翻转启动（本页待机时）。
+ * 页面 id = UI_PAGE_ID_HOURGLASS（app_ui_nav.h）;2026-12-25 起页数可变,本页认 id 不认下标 */
 lv_obj_t *ui_hourglass_create(void);
 void ui_hourglass_on_show(void);
 void ui_hourglass_on_hide(void);
-
-/* 本页在 nav 页表中的下标（2026-12-03 闹钟迁入设置后为第 3 页,下标 2;app_ui.c k_pages 同步）
- * 用途:翻转启动只在沙漏页前台时生效;DONE 态翻转要 goto 本页 */
-#define UI_PAGE_IDX_HOURGLASS   2
 
 #ifdef __cplusplus
 }

@@ -4,6 +4,9 @@
  *   2026-12-23 起脚本有了正式的地盘:天气页（app_ui 的 app_ui_js_host;同日第三版起是整页 640×172,
  *   页面上没有 C 画的标题）。
  *   原先是 top layer 上一块默认隐藏的容器,只够做验证。
+ *   2026-12-25 起运行时多实例:每个脚本实例一份界面状态（js_ui_t,PSRAM）——自己的操作队列、控件表、
+ *   根容器;一个 LVGL 定时器轮着把各实例的队列应用到屏幕上。根容器在 app_js_ui_register() 里建
+ *   （核心给实例登记原生接口的时候,js 任务里持 LVGL 锁）,挂在 app_ui_js_host() 给的那一页上。
  *
  *   ui.label({x, y, text, font, color, hidden}) → id    文字,中文可用
  *   ui.icon({x, y, name, size, color, hidden}) → id     图标,名字见 k_icons
@@ -15,14 +18,15 @@
  *   ui.show(id) / ui.hide(id) → bool                    单个控件显示 / 隐藏
  *   ui.del(id) → bool
  *   ui.width / ui.height                                内容区尺寸（640 / 172）,排版用
+ *   ui.slot                                             这个实例的槽位号 0~3（2026-12-25）
  *
  * 入队即返回,不等界面;队列满了这次操作丢弃（建控件的那三个抛异常并收回句柄,其余返回 false）。
  * 坐标 = 内容区自己的坐标,左上角 (0,0);越出内容区的部分被裁掉。
  * 文字经队列的 128 字节字段传给显示任务,超过 127 字节截断——按 UTF-8 字符边界截,不会截出半个字。
  * 字号只能从编进固件的字库里挑:文字 16 / 24 / 64px（64px 只有数字和 : % - +）,图标 16 / 24 / 48px。
  * 颜色写 0xRRGGBB 的数字,或写调色板名字（k_colors,同 ui_style.h）。
- * 护栏:最多 UI_MAX_OBJS 个控件,句柄可回收复用;所有控件都不响应点击。
- * 脚本顶层抛异常时,核心调 app_js_ui_notice() 在内容区中间放一行提示。 */
+ * 护栏:每个实例最多 UI_MAX_OBJS 个控件,句柄可回收复用;所有控件都不响应点击。
+ * 脚本顶层抛异常时,核心调 app_js_ui_notice() 在这个实例那一页的中间放一行提示。 */
 
 #include <string.h>
 
@@ -34,6 +38,7 @@
 #include "quickjs.h"
 #include "bsp_lcd.h"
 #include "app_ui.h"
+#include "app_ui_nav.h"      /* UI_PAGE_ID_* */
 #include "ui_style.h"
 
 #include "app_js_internal.h"
@@ -66,6 +71,21 @@ typedef struct {
     uint32_t color;    /* 0xRRGGBB */
     char text[UIQ_TEXT_BYTES];
 } ui_op_t;
+
+/* 每个脚本实例一份。队列的 head / tail 跨任务读写,放 32 位整数、各自一个方向写;
+ * 自旋锁另放内部 RAM（s_ui_mux,Xtensa 的 S32C1I 对 PSRAM 地址不保证可用） */
+typedef struct js_ui {
+    uint8_t idx;                      /* 所属实例的下标:自旋锁按它取 */
+    const char *name;                 /* 所属实例的名字:日志前缀 */
+    ui_op_t *q;                       /* PSRAM:UIQ_LEN 条操作 */
+    volatile int head;                /* 消费者读（显示任务） */
+    volatile int tail;                /* 生产者写（js 任务） */
+    lv_obj_t *root;                   /* 以下只有显示任务改（alloc 例外:js 任务改） */
+    lv_obj_t *notice;                 /* 脚本没跑起来时的提示行 */
+    lv_obj_t *objs[UI_MAX_OBJS];
+    uint8_t kind[UI_MAX_OBJS];        /* 每个句柄上放的是什么 */
+    uint8_t alloc[UI_MAX_OBJS];       /* 句柄是否已分配出去:只有 js 任务改 */
+} js_ui_t;
 
 static const char *TAG = "app_js_ui";
 
@@ -103,15 +123,14 @@ static const struct { const char *name; uint32_t cp; } k_icons[] = {
     { "clock", 0xF017 },                { "warning", 0xF071 },
 };
 
-static ui_op_t *s_q;
-static volatile int s_head;          /* 消费者读（显示任务） */
-static volatile int s_tail;          /* 生产者写（js 任务） */
-static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
-static lv_obj_t *s_root;
-static lv_obj_t *s_notice;                      /* 脚本没跑起来时的提示行（只有显示任务改） */
-static lv_obj_t *s_objs[UI_MAX_OBJS];           /* 只有显示任务改 */
-static uint8_t s_kind[UI_MAX_OBJS];             /* 每个句柄上放的是什么（只有显示任务改） */
-static uint8_t s_alloc[UI_MAX_OBJS];            /* 只有 js 任务改:句柄是否已分配出去 */
+/* 按实例下标放:app_js_ui_register() 登记,显示任务每帧遍历。没登记的下标是 NULL */
+static js_ui_t *s_ui[APP_JS_MAX_INSTANCES];
+static portMUX_TYPE s_ui_mux[APP_JS_MAX_INSTANCES] = {
+    portMUX_INITIALIZER_UNLOCKED, portMUX_INITIALIZER_UNLOCKED,
+    portMUX_INITIALIZER_UNLOCKED, portMUX_INITIALIZER_UNLOCKED,
+    portMUX_INITIALIZER_UNLOCKED, portMUX_INITIALIZER_UNLOCKED,
+    portMUX_INITIALIZER_UNLOCKED, portMUX_INITIALIZER_UNLOCKED,
+};
 
 /* ====================== 小工具 ====================== */
 
@@ -184,42 +203,42 @@ static const char *op_name(uint8_t kind)
 }
 
 /* 只在 js 任务里调（ui.* 的原生函数都在那儿）:满了丢这一条并告警 */
-static bool uiq_push(const ui_op_t *op)
+static bool uiq_push(js_ui_t *ui, const ui_op_t *op)
 {
     int next;
     bool ok;
 
-    taskENTER_CRITICAL(&s_mux);
-    next = (s_tail + 1) % UIQ_LEN;
-    if (next == s_head) {
+    taskENTER_CRITICAL(&s_ui_mux[ui->idx]);
+    next = (ui->tail + 1) % UIQ_LEN;
+    if (next == ui->head) {
         ok = false;   /* 满了:出了临界区再打日志 */
     } else {
-        s_q[s_tail] = *op;
-        s_tail = next;
+        ui->q[ui->tail] = *op;
+        ui->tail = next;
         ok = true;
     }
-    taskEXIT_CRITICAL(&s_mux);
+    taskEXIT_CRITICAL(&s_ui_mux[ui->idx]);
     if (!ok)
-        ESP_LOGW(TAG, "ui queue full, operation dropped");
+        ESP_LOGW(TAG, "[%s] ui queue full, operation dropped", ui->name);
     return ok;
 }
 
 /* ====================== 显示任务这一侧 ====================== */
 
-static void obj_set_color(int slot, lv_obj_t *obj, uint32_t color)
+static void obj_set_color(const js_ui_t *ui, int slot, lv_obj_t *obj, uint32_t color)
 {
-    if (s_kind[slot] == UIOP_RECT)
+    if (ui->kind[slot] == UIOP_RECT)
         lv_obj_set_style_bg_color(obj, lv_color_hex(color), 0);
     else
         lv_obj_set_style_text_color(obj, lv_color_hex(color), 0);
 }
 
-static void obj_create(const ui_op_t *op)
+static void obj_create(js_ui_t *ui, const ui_op_t *op)
 {
     lv_obj_t *obj;
 
     if (op->kind == UIOP_RECT) {
-        obj = lv_obj_create(s_root);
+        obj = lv_obj_create(ui->root);
         lv_obj_set_size(obj, op->w, op->h);
         lv_obj_set_style_bg_color(obj, lv_color_hex(op->color), 0);
         lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
@@ -229,7 +248,7 @@ static void obj_create(const ui_op_t *op)
         lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     } else {
         /* 文字和图标都是 label:图标 = 用图标字库的 label,内容是那一个码位 */
-        obj = lv_label_create(s_root);
+        obj = lv_label_create(ui->root);
         lv_obj_set_style_text_font(obj, font_find(op->kind == UIOP_ICON, op->font), 0);
         lv_obj_set_style_text_color(obj, lv_color_hex(op->color), 0);
         lv_label_set_text(obj, op->text);
@@ -237,58 +256,55 @@ static void obj_create(const ui_op_t *op)
     lv_obj_set_pos(obj, op->x, op->y);
     if (op->hidden)
         lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
-    s_objs[op->id] = obj;
-    s_kind[op->id] = op->kind;
+    ui->objs[op->id] = obj;
+    ui->kind[op->id] = op->kind;
 }
 
-static void notice_show(const char *text)
+static void notice_show(js_ui_t *ui, const char *text)
 {
-    if (s_root == NULL)
+    if (ui->root == NULL)
         return;
-    if (s_notice == NULL) {
-        s_notice = lv_label_create(s_root);
-        lv_obj_set_style_text_font(s_notice, &noto_sans_sc_16, 0);
-        lv_obj_set_style_text_color(s_notice, lv_color_hex(UI_COL_WEAK), 0);
-        lv_obj_align(s_notice, LV_ALIGN_CENTER, 0, 0);
+    if (ui->notice == NULL) {
+        ui->notice = lv_label_create(ui->root);
+        lv_obj_set_style_text_font(ui->notice, &noto_sans_sc_16, 0);
+        lv_obj_set_style_text_color(ui->notice, lv_color_hex(UI_COL_WEAK), 0);
+        lv_obj_align(ui->notice, LV_ALIGN_CENTER, 0, 0);
     }
-    lv_label_set_text(s_notice, text);
+    lv_label_set_text(ui->notice, text);
 }
 
-/* LVGL 定时器回调:在显示任务里跑,不需要再拿锁 */
-static void uiq_flush_cb(lv_timer_t *timer)
+/* 把一个实例队列里排着的操作应用到屏幕上 */
+static void uiq_flush_one(js_ui_t *ui)
 {
     ui_op_t op;
     lv_obj_t *obj;
 
-    (void)timer;
-    if (s_q == NULL)
-        return;
     for (;;) {
-        taskENTER_CRITICAL(&s_mux);
-        if (s_head == s_tail) {
-            taskEXIT_CRITICAL(&s_mux);
+        taskENTER_CRITICAL(&s_ui_mux[ui->idx]);
+        if (ui->head == ui->tail) {
+            taskEXIT_CRITICAL(&s_ui_mux[ui->idx]);
             break;
         }
-        op = s_q[s_head];
-        s_head = (s_head + 1) % UIQ_LEN;
-        taskEXIT_CRITICAL(&s_mux);
+        op = ui->q[ui->head];
+        ui->head = (ui->head + 1) % UIQ_LEN;
+        taskEXIT_CRITICAL(&s_ui_mux[ui->idx]);
 
-        obj = (op.id >= 0 && op.id < UI_MAX_OBJS) ? s_objs[op.id] : NULL;
+        obj = (op.id >= 0 && op.id < UI_MAX_OBJS) ? ui->objs[op.id] : NULL;
         switch (op.kind) {
         case UIOP_LABEL:
         case UIOP_ICON:
         case UIOP_RECT:
-            if (op.id < 0 || op.id >= UI_MAX_OBJS || s_root == NULL)
+            if (op.id < 0 || op.id >= UI_MAX_OBJS || ui->root == NULL)
                 break;
             if (obj == NULL) {
-                obj_create(&op);
+                obj_create(ui, &op);
             } else {   /* 这个句柄上已经有控件（不该发生）:按已有控件更新一遍 */
                 lv_obj_set_pos(obj, op.x, op.y);
                 if (op.kind == UIOP_RECT)
                     lv_obj_set_size(obj, op.w, op.h);
                 else
                     lv_label_set_text(obj, op.text);
-                obj_set_color(op.id, obj, op.color);
+                obj_set_color(ui, op.id, obj, op.color);
             }
             break;
         case UIOP_SET_TEXT:
@@ -301,12 +317,12 @@ static void uiq_flush_cb(lv_timer_t *timer)
             break;
         case UIOP_SET_COLOR:
             if (obj != NULL)
-                obj_set_color(op.id, obj, op.color);
+                obj_set_color(ui, op.id, obj, op.color);
             break;
         case UIOP_DEL:
             if (obj != NULL) {
                 lv_obj_delete(obj);
-                s_objs[op.id] = NULL;
+                ui->objs[op.id] = NULL;
             }
             break;
         case UIOP_SHOW:
@@ -318,11 +334,21 @@ static void uiq_flush_cb(lv_timer_t *timer)
                 lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
             break;
         case UIOP_NOTICE:
-            notice_show(op.text);
+            notice_show(ui, op.text);
             break;
         default:
             break;
         }
+    }
+}
+
+/* LVGL 定时器回调:在显示任务里跑,不需要再拿锁。轮一遍所有登记了的实例 */
+static void uiq_flush_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    for (int i = 0; i < APP_JS_MAX_INSTANCES; i++) {
+        if (s_ui[i] != NULL)
+            uiq_flush_one(s_ui[i]);
     }
 }
 
@@ -418,7 +444,9 @@ static bool opt_px(JSContext *ctx, JSValueConst obj, const char *what, bool icon
 /* 取合法句柄:不在范围里或没分配 → 抛异常、返回 false */
 static bool id_check(JSContext *ctx, int argc, JSValueConst *argv, const char *what, int32_t *id)
 {
-    if (argc < 1 || JS_ToInt32(ctx, id, argv[0]) != 0 || *id < 0 || *id >= UI_MAX_OBJS || !s_alloc[*id]) {
+    js_ui_t *ui = app_js_inst_of(ctx)->ui;
+
+    if (argc < 1 || JS_ToInt32(ctx, id, argv[0]) != 0 || *id < 0 || *id >= UI_MAX_OBJS || !ui->alloc[*id]) {
         JS_ThrowTypeError(ctx, "ui.%s: bad id", what);
         return false;
     }
@@ -430,6 +458,7 @@ static bool id_check(JSContext *ctx, int argc, JSValueConst *argv, const char *w
 static JSValue obj_new(JSContext *ctx, int argc, JSValueConst *argv, uint8_t kind)
 {
     const char *what = op_name(kind);
+    js_ui_t *ui = app_js_inst_of(ctx)->ui;
     ui_op_t op;
     bool hidden = false;
     JSValue v;
@@ -438,6 +467,8 @@ static JSValue obj_new(JSContext *ctx, int argc, JSValueConst *argv, uint8_t kin
 
     if (argc < 1 || !JS_IsObject(argv[0]))
         return JS_ThrowTypeError(ctx, "ui.%s: expected an object like {x, y, …}", what);
+    if (ui->root == NULL)
+        return JS_ThrowInternalError(ctx, "ui.%s: this script has no screen to draw on", what);
 
     memset(&op, 0, sizeof(op));
     op.kind = kind;
@@ -482,16 +513,16 @@ static JSValue obj_new(JSContext *ctx, int argc, JSValueConst *argv, uint8_t kin
     }
 
     for (slot = 0; slot < UI_MAX_OBJS; slot++) {
-        if (!s_alloc[slot])
+        if (!ui->alloc[slot])
             break;
     }
-    if (s_q == NULL || slot >= UI_MAX_OBJS)
+    if (slot >= UI_MAX_OBJS)
         return JS_ThrowInternalError(ctx, "ui.%s: no room (%d objects max)", what, UI_MAX_OBJS);
 
     op.id = (int16_t)slot;
-    s_alloc[slot] = 1;
-    if (!uiq_push(&op)) {
-        s_alloc[slot] = 0;
+    ui->alloc[slot] = 1;
+    if (!uiq_push(ui, &op)) {
+        ui->alloc[slot] = 0;
         return JS_ThrowInternalError(ctx, "ui.%s: queue full", what);
     }
     return JS_NewInt32(ctx, slot);
@@ -519,6 +550,7 @@ static JSValue ui_rect(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
 static JSValue obj_set_text(JSContext *ctx, int argc, JSValueConst *argv, bool icon)
 {
     const char *what = icon ? "set_icon" : "set_text";
+    js_ui_t *ui = app_js_inst_of(ctx)->ui;
     ui_op_t op;
     const char *s;
     int32_t id = -1;
@@ -546,7 +578,7 @@ static JSValue obj_set_text(JSContext *ctx, int argc, JSValueConst *argv, bool i
         utf8_copy(op.text, sizeof(op.text), s);
     }
     JS_FreeCString(ctx, s);
-    return JS_NewBool(ctx, uiq_push(&op));
+    return JS_NewBool(ctx, uiq_push(ui, &op));
 }
 
 static JSValue ui_set_text(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -563,6 +595,7 @@ static JSValue ui_set_icon(JSContext *ctx, JSValueConst this_val, int argc, JSVa
 
 static JSValue ui_set_pos(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
+    js_ui_t *ui = app_js_inst_of(ctx)->ui;
     ui_op_t op;
     int32_t id = -1, x = 0, y = 0;
 
@@ -576,11 +609,12 @@ static JSValue ui_set_pos(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     op.id = (int16_t)id;
     op.x = (int16_t)x;
     op.y = (int16_t)y;
-    return JS_NewBool(ctx, uiq_push(&op));
+    return JS_NewBool(ctx, uiq_push(ui, &op));
 }
 
 static JSValue ui_set_color(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
+    js_ui_t *ui = app_js_inst_of(ctx)->ui;
     ui_op_t op;
     int32_t id = -1;
 
@@ -594,11 +628,12 @@ static JSValue ui_set_color(JSContext *ctx, JSValueConst this_val, int argc, JSV
     op.id = (int16_t)id;
     if (!value_color(ctx, argv[1], "set_color", &op.color))
         return JS_EXCEPTION;
-    return JS_NewBool(ctx, uiq_push(&op));
+    return JS_NewBool(ctx, uiq_push(ui, &op));
 }
 
 static JSValue obj_flag(JSContext *ctx, int argc, JSValueConst *argv, uint8_t kind)
 {
+    js_ui_t *ui = app_js_inst_of(ctx)->ui;
     ui_op_t op;
     int32_t id = -1;
 
@@ -607,7 +642,7 @@ static JSValue obj_flag(JSContext *ctx, int argc, JSValueConst *argv, uint8_t ki
     memset(&op, 0, sizeof(op));
     op.kind = kind;
     op.id = (int16_t)id;
-    return JS_NewBool(ctx, uiq_push(&op));
+    return JS_NewBool(ctx, uiq_push(ui, &op));
 }
 
 static JSValue ui_show(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -624,6 +659,7 @@ static JSValue ui_hide(JSContext *ctx, JSValueConst this_val, int argc, JSValueC
 
 static JSValue ui_del(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
 {
+    js_ui_t *ui = app_js_inst_of(ctx)->ui;
     ui_op_t op;
     int32_t id = -1;
 
@@ -633,14 +669,69 @@ static JSValue ui_del(JSContext *ctx, JSValueConst this_val, int argc, JSValueCo
     memset(&op, 0, sizeof(op));
     op.kind = UIOP_DEL;
     op.id = (int16_t)id;
-    s_alloc[id] = 0;   /* 句柄立刻作废;显示任务按顺序处理,先删后建不串 */
-    return JS_NewBool(ctx, uiq_push(&op));
+    ui->alloc[id] = 0;   /* 句柄立刻作废;显示任务按顺序处理,先删后建不串 */
+    return JS_NewBool(ctx, uiq_push(ui, &op));
+}
+
+/* 给一个实例建界面状态:操作队列（PSRAM）+ 挂在它那一页上的根容器（持 LVGL 锁,在 js 任务里）。
+ * 建不成返回 false,里面分配过的都已放掉 */
+static js_ui_t *ui_create(app_js_inst_t *in)
+{
+    js_ui_t *ui = heap_caps_calloc(1, sizeof(*ui), MALLOC_CAP_SPIRAM);
+    lv_obj_t *host;
+
+    if (ui == NULL)
+        return NULL;
+    ui->idx = in->idx;
+    ui->name = in->name;
+    ui->q = heap_caps_calloc(UIQ_LEN, sizeof(ui_op_t), MALLOC_CAP_SPIRAM);
+    if (ui->q == NULL) {
+        heap_caps_free(ui);
+        return NULL;
+    }
+
+    /* 根容器挂在这个实例那一页的宿主里。界面还没建 = 调用顺序错了;这一实例的 ui.* 建控件全抛异常。
+     * 锁多等一会儿:开机那一阵显示任务连着整帧重画、重排页面,200ms 等不到就把脚本判成"没起来"了
+     * （2026-12-25 真机:开机 4 个自定义 / 天气实例有两个因此没起来） */
+    if (bsp_lcd_lock(5000)) {
+        host = app_ui_js_host(in->page);
+        if (host != NULL) {
+            ui->root = lv_obj_create(host);
+            lv_obj_set_size(ui->root, lv_pct(100), lv_pct(100));
+            lv_obj_set_pos(ui->root, 0, 0);
+            lv_obj_set_style_bg_opa(ui->root, LV_OPA_TRANSP, LV_PART_MAIN);
+            lv_obj_set_style_border_width(ui->root, 0, LV_PART_MAIN);
+            lv_obj_set_style_radius(ui->root, 0, LV_PART_MAIN);
+            lv_obj_set_style_pad_all(ui->root, 0, LV_PART_MAIN);
+            /* 不可点、不可滚:停在本页时横滑翻页照常,脚本放的控件不截触摸 */
+            lv_obj_clear_flag(ui->root, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        }
+        bsp_lcd_unlock();
+    }
+    if (ui->root == NULL) {
+        ESP_LOGE(TAG, "[%s] no screen to draw on (ui host missing or lock timeout)", in->name);
+        heap_caps_free(ui->q);
+        heap_caps_free(ui);
+        return NULL;
+    }
+    return ui;
 }
 
 bool app_js_ui_register(JSContext *ctx)
 {
-    JSValue global = JS_GetGlobalObject(ctx);
-    JSValue obj = JS_NewObject(ctx);
+    app_js_inst_t *in = app_js_inst_of(ctx);
+    js_ui_t *ui;
+    JSValue global, obj;
+
+    if (in == NULL || in->idx >= APP_JS_MAX_INSTANCES || s_ui[in->idx] != NULL)
+        return false;
+    ui = ui_create(in);
+    if (ui == NULL)
+        return false;
+    in->ui = ui;
+
+    global = JS_GetGlobalObject(ctx);
+    obj = JS_NewObject(ctx);
 
     JS_SetPropertyStr(ctx, obj, "label", JS_NewCFunction(ctx, ui_label, "label", 1));
     JS_SetPropertyStr(ctx, obj, "icon", JS_NewCFunction(ctx, ui_icon, "icon", 1));
@@ -654,54 +745,62 @@ bool app_js_ui_register(JSContext *ctx)
     JS_SetPropertyStr(ctx, obj, "del", JS_NewCFunction(ctx, ui_del, "del", 1));
     JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, APP_UI_JS_HOST_W));
     JS_SetPropertyStr(ctx, obj, "height", JS_NewInt32(ctx, APP_UI_JS_HOST_H));
+    JS_SetPropertyStr(ctx, obj, "slot", JS_NewInt32(ctx, in->slot));
     JS_SetPropertyStr(ctx, global, "ui", obj);
     JS_FreeValue(ctx, global);
+
+    s_ui[in->idx] = ui;   /* 根容器和队列都好了,显示任务可以开始应用它的操作 */
     return true;
 }
 
-/* 脚本没跑起来时在内容区中间放一行提示（js 任务里调,顶层代码抛异常时由核心调） */
-void app_js_ui_notice(const char *text)
+/* 脚本没跑起来时在这个实例那一页的中间放一行提示（js 任务里调,顶层代码抛异常时由核心调） */
+void app_js_ui_notice(app_js_inst_t *in, const char *text)
 {
     ui_op_t op;
 
-    if (s_q == NULL)
+    if (in == NULL || in->ui == NULL)
         return;
     memset(&op, 0, sizeof(op));
     op.kind = UIOP_NOTICE;
     strlcpy(op.text, text, sizeof(op.text));
-    uiq_push(&op);
+    uiq_push(in->ui, &op);
 }
 
+/* 停实例（js 任务里调,引擎已经放掉之后）:显示任务不再应用它的队列,删掉这一页上脚本的控件（根容器连
+ * 子对象一起）,释放队列和状态。都要在 LVGL 锁里做——显示任务的定时器每帧在锁里遍历 s_ui。
+ * 拿不到锁（5 秒都忙,不该发生）:什么都不动只记日志,这份内存（约 38KB PSRAM）就漏了,但没人再访问它
+ * ——队列里剩的操作照旧被应用,控件留在那页上（那页已经退出导航） */
+void app_js_ui_stop(app_js_inst_t *in)
+{
+    js_ui_t *ui = in->ui;
+
+    if (ui == NULL)
+        return;
+    in->ui = NULL;
+    if (!bsp_lcd_lock(5000)) {
+        ESP_LOGE(TAG, "[%s] ui stop: lvgl lock timeout, memory left behind", in->name);
+        return;
+    }
+    s_ui[ui->idx] = NULL;              /* 显示任务从此不碰它 */
+    if (ui->root != NULL)
+        lv_obj_delete(ui->root);
+    bsp_lcd_unlock();
+    heap_caps_free(ui->q);
+    heap_caps_free(ui);
+}
+
+/* 建显示任务里那个按帧应用的定时器（须在 app_ui_init 之后、起实例之前调;持 LVGL 锁）。
+ * 各实例的队列和根容器在 app_js_ui_register() 里建 */
 esp_err_t app_js_ui_start(void)
 {
-    lv_obj_t *host;
+    esp_err_t err = ESP_OK;
 
-    if (s_q == NULL)
-        s_q = heap_caps_calloc(UIQ_LEN, sizeof(ui_op_t), MALLOC_CAP_SPIRAM);
-    if (s_q == NULL)
-        return ESP_ERR_NO_MEM;
-
-    /* 脚本的根容器挂在天气页的内容区里（须持 LVGL 锁）;界面还没建 = 调用顺序错了 */
     if (!bsp_lcd_lock(200))
         return ESP_ERR_TIMEOUT;
-    host = app_ui_js_host();
-    if (host == NULL) {
-        bsp_lcd_unlock();
-        return ESP_ERR_INVALID_STATE;
-    }
-    s_root = lv_obj_create(host);
-    lv_obj_set_size(s_root, lv_pct(100), lv_pct(100));
-    lv_obj_set_pos(s_root, 0, 0);
-    lv_obj_set_style_bg_opa(s_root, LV_OPA_TRANSP, LV_PART_MAIN);
-    lv_obj_set_style_border_width(s_root, 0, LV_PART_MAIN);
-    lv_obj_set_style_radius(s_root, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_all(s_root, 0, LV_PART_MAIN);
-    /* 不可点、不可滚:停在本页时横滑翻页照常,脚本放的控件不截触摸 */
-    lv_obj_clear_flag(s_root, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    if (lv_timer_create(uiq_flush_cb, UIQ_FLUSH_MS, NULL) == NULL) {
-        bsp_lcd_unlock();
-        return ESP_ERR_NO_MEM;   /* 没有这个定时器,队列永远没人应用 */
-    }
+    if (app_ui_js_host(UI_PAGE_ID_WEATHER) == NULL)
+        err = ESP_ERR_INVALID_STATE;   /* 界面还没建（第 0 屏天气的宿主都没有）:实例起来后也没地方画 */
+    else if (lv_timer_create(uiq_flush_cb, UIQ_FLUSH_MS, NULL) == NULL)
+        err = ESP_ERR_NO_MEM;          /* 没有这个定时器,队列永远没人应用 */
     bsp_lcd_unlock();
-    return ESP_OK;
+    return err;
 }

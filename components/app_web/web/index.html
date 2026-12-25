@@ -8,11 +8,13 @@
   设备管理页 —— 板上网页服务的页面（2026-12-24 第一版）。编进固件（components/app_web/web/index.html）,
   浏览器打开 http://<板子的 IP>/ 就是它;改了要重新编译烧录才生效。
   数据全部来自板子的 GET /api/state;改动按块整份 POST 回板子（/api/locs、/api/alarms、/api/display、/api/sound）;
-  脚本走 /api/script（上传）和 /api/script/reset（退回固件自带）,这两个做完板子会重启,页面等它回来再刷新。
+  （原"高级（开发用）"里整份上传 / 退回 weather.js 的那一块已取消:2026-12-25 起脚本按自定义槽位上传,见"自定义界面"一栏。）
   页面本身谁都能打开（只是一个空壳）,取数据要带管理密码（请求头 Authorization: Bearer …,板子那边校验）;
   密码只放在本标签页的内存里,关掉就忘。城市搜索由手机 / 电脑浏览器直接调 Open-Meteo 的地理编码接口,板子不出网。
   几个上限和板上保持一致:闹钟最多 8 个、重复方式只有 4 档;地点库最多 5 个,开着"显示"的最多 4 个
-  （板上现在只显示第一个开着的;每个地点各占一屏、横滑翻页是第三步,还没做）;夜间时段只能设到整点,两档亮度都是 10~100。
+  （打开"显示"的地点各占一屏天气,横滑翻页,2026-12-25 起）;夜间时段只能设到整点,两档亮度都是 10~100。
+  "自定义界面"一栏（2026-12-25）:4 个槽位,各放一段脚本（板子上跑的界面程序）,上传 / 开关 / 删除都当场生效,
+  走 /api/custom/<槽位号>（上传、读回、删除）和 /api/custom/<槽位号>/on（开关）。
 -->
 <style>
   :root {
@@ -116,7 +118,7 @@
     </div>
     <div class="hits" id="hits"></div>
     <p class="hint">搜索由手机 / 电脑直接问 Open-Meteo；连不上时换个网络再试。</p>
-    <p class="hint">板子上现在只显示第一个打开"显示"的地点，其余的先存着；全部关掉就回默认地点。（每个地点各占一屏是以后的事。）</p>
+    <p class="hint">打开"显示"的地点各占一屏天气（最多 4 屏），在板子上横滑翻页；全部关掉就回默认地点。</p>
   </section>
 
   <section class="card">
@@ -143,15 +145,12 @@
 
   <section class="card">
     <details>
-    <summary>高级（开发用）<span class="tag">平时不用动</span></summary>
-    <p class="hint" style="margin-top:10px">天气页是板子上一段脚本程序（main.js）画出来的，固件里自带一份。只有改这段程序时才用到这里：传上去不用重新烧固件；传坏了可以退回固件自带的那份。传完或退回后板子会重启（约 20 秒），这一页会等它回来再刷新。</p>
-    <div id="script"></div>
-    <div class="row" style="border-top:0"><input type="file" id="file" accept=".js" style="color:var(--dim);font-size:13px;flex:1">
-      <button class="btn" id="upBtn">上传</button></div>
-    <div class="row"><div class="lab">退回固件自带<small>板上现在是上传的脚本时才有</small></div>
-      <button class="btn danger" id="resetBtn">退回固件自带</button></div>
+    <summary>自定义界面<span class="tag" id="cuTag"></span></summary>
+    <p class="hint" style="margin-top:10px">每个槽位放一段脚本（板子上跑的界面程序，一个槽位一页，横滑能看到）。传上去、打开"显示运行"马上生效，不用重启；脚本写错了那一页会显示"脚本出错"，下面一栏也会写出原因。想让 AI 帮你写一页，见 设计/xueding-screen-script。</p>
+    <div id="custom"></div>
     </details>
   </section>
+
 </div>
 <div id="toast"></div>
 
@@ -166,7 +165,9 @@ const REPEAT = ['单次', '每天', '周一到五', '周一到六'];   // 和板
 const NET = ['未配置', '连接中', '已连接', '无网络', '找不到热点', '密码错误'];   // 同板上的网络状态
 const ALARM_MAX = 8;          // 闹钟最多几个
 const LOC_MAX = 5;            // 地点库最多存几个
-const SHOW_MAX = 4;           // 最多开几个"显示"（板上现在只显示第一个;每个各占一屏天气是以后的事）
+const SHOW_MAX = 4;           // 最多开几个"显示"（每个各占一屏天气）
+const CUSTOM_MAX = 4;         // 自定义界面槽位数
+const SCRIPT_MAX = 32 * 1024; // 一个自定义脚本的大小上限（字节）
 // WMO 天气码 → 中文,和板上天气脚本的文案一致
 const WMO = { 0: '晴', 1: '少云', 2: '多云', 3: '阴', 45: '雾', 48: '冻雾',
   51: '毛毛雨', 53: '毛毛雨', 55: '毛毛雨', 56: '冻雨', 57: '冻雨',
@@ -198,7 +199,7 @@ async function api(method, path, body) {
 
 async function loadState() {
   S = await api('GET', '/api/state');
-  renderStatus(); renderLocs(); renderAlarms(); renderDisplay(); renderSound(); renderScript();
+  renderStatus(); renderLocs(); renderAlarms(); renderDisplay(); renderSound(); renderCustom();
 }
 
 // 各块的"保存":这一块的状态整份发给板子
@@ -236,7 +237,9 @@ function renderStatus() {
     row('信号', n.rssi + ' dBm · ' + bar, esc(n.ssid)) +
     row('ROM 剩余', mb(m.store_free) + ' / ' + mb(m.store_total)) +
     row('RAM 剩余', mb(m.psram), '内部另有 ' + Math.round(m.heap / 1024) + ' KB') +
-    row('天气', wx);
+    row('天气', wx) +
+    row('页面', esc((S.pages || []).map(p => p.name).join(' › ')), '共 ' + (S.pages || []).length + ' 页,横滑翻页') +
+    row('自定义界面', ((S.custom || []).filter(c => c.run).length) + ' / ' + CUSTOM_MAX + ' 个在显示');
 }
 
 // ================= 天气地点 =================
@@ -330,52 +333,55 @@ function renderSound() {
     `<span class="chip ${s.voice === k ? 'on' : ''}" onclick="S.sound.voice = ${k}; renderSound(); saved('sound')">${t}</span>`).join('');
 }
 
-// ================= 脚本 =================
-const SCRIPT_MAX = 32 * 1024;     // 板上脚本的大小上限（字节）
-
-function renderScript() {
-  const s = S.script;
-  const onBoard = s.src === 'littlefs';
-  $('script').innerHTML = `<div class="kv"><span class="k">当前脚本</span><span class="v">${onBoard ? '板上上传的' : '固件自带'} · ${(s.size / 1000).toFixed(1)} KB</span></div>`;
-  $('resetBtn').style.display = onBoard ? '' : 'none';
+// ================= 自定义界面 =================
+function renderCustom() {
+  const cs = S.custom || [];
+  $('cuTag').textContent = cs.filter(c => c.run).length + ' / ' + CUSTOM_MAX + ' 个在显示';
+  $('custom').innerHTML = cs.map(c => {
+    const has = c.size > 0;
+    const state = !has ? '没有脚本' : ((c.size / 1000).toFixed(1) + ' KB' + (c.run ? ' · 在显示' : (c.on ? ' · 开关开着' : '')));
+    return `
+    <div class="row" style="align-items:flex-start">
+      <div class="lab">槽位 ${c.slot + 1}<small style="color:var(--dim)">${esc(state)}</small>
+        ${c.error ? `<small style="color:var(--red);display:block;margin-top:2px">出错：${esc(c.error)}</small>` : ''}</div>
+      <label class="switch" title="${has ? '' : '先传一个脚本'}"><input type="checkbox" ${c.on ? 'checked' : ''} ${has ? '' : 'disabled'} onchange="setCustomOn(${c.slot}, this.checked)"><i></i></label>
+    </div>
+    <div class="row" style="border-top:0;padding-top:0">
+      <input type="file" id="cuFile${c.slot}" accept=".js" style="color:var(--dim);font-size:13px;flex:1;min-width:0">
+      <button class="btn" id="cuUp${c.slot}" onclick="uploadCustom(${c.slot})">上传</button>
+      <button class="btn danger" ${has ? '' : 'disabled'} onclick="delCustom(${c.slot})">删除</button>
+    </div>`;
+  }).join('');
 }
-
-// 传完 / 退回后板子会重启:每 2 秒问一次,拿到状态就整页重读
-async function waitReboot(msg) {
-  $('script').innerHTML = '<div class="kv"><span class="k">当前脚本</span><span class="v">板子重启中…</span></div>';
-  toast(msg);
-  for (let i = 0; i < 25; i++) {
-    await new Promise(r => setTimeout(r, 2000));
-    try {
-      S = await api('GET', '/api/state');
-      renderStatus(); renderLocs(); renderAlarms(); renderDisplay(); renderSound(); renderScript();
-      toast('板子已重启');
-      return;
-    } catch (e) { /* 还没起来,再等 */ }
-  }
-  toast('等了 50 秒板子还没回来：看板子上的 IP，重新打开这一页');
+// 改完都整页重读状态:开关 / 上传 / 删除在板子上是当场生效的,拿回来的就是实况
+async function customDone(what) {
+  try { await loadState(); toast(what); }
+  catch (e) { toast('板子没应答：' + e.message); }
 }
-
-async function uploadScript() {
-  const f = $('file').files[0];
+async function setCustomOn(k, on) {
+  try { await api('POST', '/api/custom/' + k + '/on', { on }); await customDone(on ? '槽位 ' + (k + 1) + ' 开始显示' : '槽位 ' + (k + 1) + ' 已关'); }
+  catch (e) { toast('没成功：' + e.message); renderCustom(); }
+}
+async function uploadCustom(k) {
+  const f = $('cuFile' + k).files[0];
   if (!f) { toast('先选一个 .js 文件'); return; }
   const text = await f.text();
   const bytes = new TextEncoder().encode(text).length;
   if (bytes === 0) { toast('文件是空的'); return; }
   if (bytes > SCRIPT_MAX) { toast('太大了（最多 32 KB）'); return; }
-  $('upBtn').disabled = true;
+  $('cuUp' + k).disabled = true;
   try {
-    // 正文就是脚本本身,不包 JSON
-    const r = await fetch('/api/script', { method: 'POST', headers: { Authorization: 'Bearer ' + PASS }, body: text });
+    // 正文就是脚本本身,不包 JSON;槽位开着时板子当场换成新脚本（要等旧的收干净,最多二十几秒）
+    const r = await fetch('/api/custom/' + k, { method: 'POST', headers: { Authorization: 'Bearer ' + PASS }, body: text });
     if (r.status === 401) { $('lock').style.display = ''; throw new Error('密码不对'); }
-    if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 413 ? '（太大）' : ''));
-    await waitReboot('脚本已传上去，板子重启中…');
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    await customDone('已传到槽位 ' + (k + 1) + (j.error ? '' : ''));
   } catch (e) { toast('没传上去：' + e.message); }
-  $('upBtn').disabled = false;
+  $('cuUp' + k).disabled = false;
 }
-
-async function resetScript() {
-  try { await api('POST', '/api/script/reset'); await waitReboot('已退回固件自带的脚本，板子重启中…'); }
+async function delCustom(k) {
+  try { await api('DELETE', '/api/custom/' + k); await customDone('槽位 ' + (k + 1) + ' 的脚本已删'); }
   catch (e) { toast('没成功：' + e.message); }
 }
 
@@ -411,7 +417,6 @@ function init() {
     if (S.alarms.length >= ALARM_MAX) { toast('最多 ' + ALARM_MAX + ' 个闹钟'); return; }
     S.alarms.push({ h: 8, m: 0, rep: 1, on: true }); renderAlarms(); saved('alarms');
   };
-  $('upBtn').onclick = uploadScript; $('resetBtn').onclick = resetScript;
 
   const tick = () => { const d = new Date(); $('clock').textContent = pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
   tick(); setInterval(tick, 10000);
