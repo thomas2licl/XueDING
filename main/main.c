@@ -88,7 +88,7 @@ void app_main(void)
     ESP_ERROR_CHECK(app_motion_init());
     ESP_ERROR_CHECK(app_timer_init());
 
-    /* UI（持锁建整套界面：六页 + 夜间层 / 小夜灯白层 / 响铃横幅） */
+    /* UI（持锁建整套界面：一级页 6~13 页——随地点库和自定义槽位变,2026-12-25 起 + 夜间层 / 小夜灯白层 / 响铃横幅） */
     if (bsp_lcd_lock(-1)) {
         app_ui_init();
         bsp_lcd_unlock();
