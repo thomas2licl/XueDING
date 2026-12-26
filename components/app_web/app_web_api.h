@@ -32,7 +32,7 @@ esp_err_t app_web_api_alarms(httpd_req_t *req);
 
 /* POST /api/locs:地点库整份覆盖,数组 ≤5 条 {n, la, lo, s},显示的 ≤4 条。写进脚本的键值存储
  * （NVS js/locs）并发 LL_EV_STORE_CHANGED;天气各屏收到后各自按 ui.slot 重新认领地点,
- * app_ui 同时重排页面数和主页天气卡的张数 */
+ * app_ui 收到事件后重排页面数和主页天气卡的张数（各自由定时器做,最多晚 1 秒） */
 esp_err_t app_web_api_locs(httpd_req_t *req);
 
 /* （原 POST /api/script、/api/script/reset —— 整份脚本压过内嵌 weather.js 的那条上传路,2026-12-25 按槽位上传后取消） */

@@ -898,7 +898,7 @@ idle:
  *   3. 停掉全部定时器（排队中的到期作业靠代次作废,处理时自己丢）;
  *   4. 等在途的取网页回来:它们回来要调脚本的回调,引擎还在才调得了;等的期间照常处理队列。
  *      最多等 JS_STOP_WAIT_MS,超时的那些 detach——结果不再回传,取网页任务自己收尾;
- *   5. 清队列里剩下的作业、放掉全部回调句柄,再释放引擎;
+ *   5. 清队列里剩下的作业（取网页结果那种按孤儿收回槽位）、放掉全部回调句柄,再释放引擎;
  *   6. 清这一页的控件、注销界面状态;
  *   7. 放接力链上的下一个,给 dead 信号,挂起自己——栈和 TCB 要等请求方用 vTaskDeleteWithCaps 回收
  *      （自己不能释放自己正跑着的栈）。 */
@@ -933,7 +933,11 @@ static void inst_stop(app_js_inst_t *in)
     }
     app_js_net_detach(in);
 
+    /* 清队列:取网页结果那一种不能直接丢——detach 之后才投出来的结果,槽位、正文和挂起的取网页任务还占着,
+     * 交给 app_js_net_fetch_done 按孤儿收回去（2026-12-26 以前这里一律丢,漏一个槽 + 8KB 正文 + 12KB 栈） */
     while (xQueueReceive(in->job_q, &job, 0) == pdTRUE) {
+        if (job.type == APP_JS_JOB_FETCH)
+            app_js_net_fetch_done(in, job.payload[0]);
     }
     for (i = 0; i < APP_JS_CB_SLOTS; i++) {
         if (in->cbs[i].used)

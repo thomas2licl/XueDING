@@ -530,7 +530,8 @@ esp_err_t app_web_api_locs(httpd_req_t *req)
     if (json == NULL) return web_reply_error(req, "500 Internal Server Error", "no memory");
 
     /* 写进 NVS 命名空间 js 的 locs 键:开机 C 要先读它算屏数,所以留在 NVS（脚本 store.get('locs') 读的就是这一份,不带结尾 0）。
-     * 先把写入排给 storage_task,再发事件:队列先进先出,脚本收到事件去读的时候这次写已经落地 */
+     * 先把写入排给 storage_task,再发事件:事件要绕一圈才到脚本,那时写多半已经落地（nvs 的读写走同一把锁,`nvs_handle_locked.cpp`;撞上写的读会等）;
+     * storage_task 正忙着别的写时理论上可能读到旧值——没专门防 */
     const esp_err_t err = app_storage_nvs_set_blob_async(WEB_STORE_NS, WEB_LOC_KEY, json, strlen(json));
     cJSON_free(json);
     if (err != ESP_OK) return web_reply_error(req, "500 Internal Server Error", "store failed");

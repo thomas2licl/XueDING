@@ -47,7 +47,9 @@ def main():
         sys.exit('font file not found: ' + FONT24)
     cps, n = parse_cmaps(FONT24)
     cjk = sorted(c for c in cps if 0x4E00 <= c <= 0x9FFF)
-    icons = sorted(c for c in cps if c >= 0xE000)      # LVGL 内置的 FontAwesome 单色图标字形
+    icons = sorted(c for c in cps if c >= 0xE000)      # 码位 ≥ 0xE000 的字形:LVGL 内置的 FontAwesome 单色图标 + 落在 0xFFxx 的全角标点
+    n_icon = sum(1 for c in icons if c < 0xFF00)
+    n_fw = len(icons) - n_icon
     other = sorted(c for c in cps if c < 0x4E00)
     same = ''
     if os.path.exists(FONT16):
@@ -55,10 +57,10 @@ def main():
         same = '（16px 字库同集,已核对）' if cps16 == cps else '\n# 警告:16px 字库与 24px 的字符集不一致,以 24px 为准!'
     lines = [
         '# 板上字库里有的全部字符（ui.label 的 font 16 / 24;由 scripts/gen_glyph_list.py',
-        '#   从 components/app_ui/fonts/font_noto_sc_24.c 的 cmap 抽出,共 %d 个码位:%d 个 ASCII / 符号 + %d 个汉字 + %d 个图标字形%s'
-        % (len(cps), len(other), len(cjk), len(icons), same),
+        '#   从 components/app_ui/fonts/font_noto_sc_24.c 的 cmap 抽出,共 %d 个码位:%d 个 ASCII / 符号 + %d 个汉字 + %d 个 ≥0xE000 的字形（%d 个 LVGL 图标 + %d 个全角标点）%s'
+        % (len(cps), len(other), len(cjk), len(icons), n_icon, n_fw, same),
         '# 汉字 = GB2312 全集 6763 字（一级 3755 + 二级 3008;2026-12-26 扩的,以前只有一级）。',
-        '# GB2312 以外的生僻字、繁体字、emoji 不在里面——用了会画成方框。',
+        '# GB2312 以外的生僻字、绝大多数繁体字（GB2312 收了乾 / 於 / 後 这类少量传统字形）、emoji 不在里面——用了会画成方框。',
         '# 64px 字号只有 数字 空格 : % - +,不在这张表里。',
         '# xueding.py glyphs 读的就是这个文件:非 # 开头的行里的字符都算"有"。',
         '#',
@@ -72,8 +74,8 @@ def main():
         lines.append(''.join(chr(c) for c in cjk[i:i + 100]))
     lines += [
         '#',
-        '# ---- 码位 ≥ 0xE000 的字形（%d 个:60 个 LVGL 内置的 FontAwesome 单色图标 + 9 个全角标点）---- ui.icon 用的是另一套专用图标字库,这里的图标别往文字里写,全角标点可以'
-        % len(icons),
+        '# ---- 码位 ≥ 0xE000 的字形（%d 个:%d 个 LVGL 内置的 FontAwesome 单色图标 + %d 个全角标点）---- ui.icon 用的是另一套专用图标字库,这里的图标别往文字里写,全角标点可以'
+        % (len(icons), n_icon, n_fw),
         ''.join(chr(c) for c in icons),
     ]
     open(OUT, 'w', encoding='utf-8', newline='\n').write('\n'.join(lines) + '\n')

@@ -3,7 +3,8 @@
 // 字库解析和画字的做法照同目录的 page_preview.js 抄的（步进 = (adv_w + 8) >> 4,同 LVGL）;图标名 → 码位直接读
 // components/app_js/app_js_ui.c 的 k_icons 表（单一事实源,那边加减图标这里不用改）。
 //
-// 用法:node tools/ui_preview/card_sketch.js <out.png> [版式代号]     默认代号 G;<out.png> 不写 = build/card_sketch.png
+// 用法:node tools/ui_preview/card_sketch.js <out.png> [版式代号]     默认代号 G;<out.png> 不写 = build/card_sketch.png;
+//                                                                    只给一个参数且是代号（如 A）就当代号用、输出走默认路径
 //   可用代号 A / D / E / F / G（A 那一组里含 B、C 两种版式;G = 定稿;传别的会报错）,是 2026-12-26 主页天气卡三轮草图留下来的（SCENES 里每个代号配几排例子）:
 //     A          第一轮的一组,三排分别是 A / B / C（图标跟文字一排 / 图标跟着温度 / 紫外线跟在文字下面）
 //     D / E / F  第二轮（大图标、天气文字挪到底下;换位;靠左 + 地名只留"·"前面）
@@ -11,7 +12,8 @@
 //   每排 = 一整页主页 640×172 的三个槽。例子数据写死在 SCENES 里,要换例子改那里;
 //   要给别的卡片出草图,照 card() 里加一种版式、再在 SCENES 里配例子。
 // 和真机的差别:没有夜间层 / 页点,坐标是卡片自己的（卡片层铺满槽,槽在页面上的位置照 ui_home_cards.c 的
-// SLOT_X / y=7）;地名截断按 198px 带"…"算,和 WiFi 卡的热点名截断同一个口径。
+// SLOT_X / y=7）;地名截断按 198px 带"…"算（板上用的是同一个截断函数,WiFi 卡按 158px）——板上整串放得下就原样
+// 显示,草图一律给"…"留位,175~198px 宽的地名草图会比真机多截一点;温度组居中没减首位数字的左留白,比真机偏右 1~5px。
 const fs = require('fs'), path = require('path'), zlib = require('zlib');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -289,7 +291,10 @@ const SCENES = {
     ],
 };
 
-const which = process.argv[3] || 'G';
+// 两个参数都是位置参数（<out.png> 在前）;只给一个、而它正好是代号时当代号用,输出走默认路径
+const a2 = process.argv[2];
+const onlyCode = a2 !== undefined && process.argv[3] === undefined && Object.prototype.hasOwnProperty.call(SCENES, a2);
+const which = process.argv[3] || (onlyCode ? a2 : null) || 'G';
 const scenes = SCENES[which];
 const HEAD = 36, GAP = 12;
 newCanvas(PAGE_W, scenes.length * (HEAD + PAGE_H + GAP));
@@ -305,6 +310,6 @@ scenes.forEach(([title, variant, data], n) => {
     }
 });
 
-const out = process.argv[2] || 'build/card_sketch.png';
+const out = (onlyCode ? '' : a2) || 'build/card_sketch.png';
 writePng(out);
 console.log('-> ' + out + ' (' + CW + 'x' + CH + ' @x' + SCALE + ')');

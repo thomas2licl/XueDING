@@ -20,8 +20,10 @@
  * 这样一次取网页占的内部 RAM 只剩 HTTP 客户端的零碎,实测约 5KB（原先是约 47KB）。
  *
  * 多实例（2026-12-25）:请求槽位是所有脚本实例共用的,哪个实例发的请求,结果就投回哪个实例的作业队列、
- * 在它的 js 任务里调回调（net_fetch_t 的 inst）。找空槽和占槽在一把自旋锁里做成一步
- * （2026-12-26:几个实例同时发请求会撞进同一个槽,见 net_fetch 里的一段）。
+ * 在它的 js 任务里调回调（net_fetch_t 的 inst）。槽位的每一次易主——占下（net_fetch）、还回去（fetch_done /
+ * 取网页任务的孤儿路径）、停实例时标孤儿（app_js_net_detach）、数在途（app_js_net_inflight）——都在
+ * 同一把自旋锁 s_fetch_mux 里做（2026-12-26:几个实例同时发请求会撞进同一个槽,见 net_fetch 里的一段;
+ * 扫描那边不加锁会读到"刚被别人占下、旧主人还没清"的中间态,见 app_js_net_detach）。
  *
  * 域名解析要排队（2026-12-25）:lwIP 同时只容纳 4 个 DNS 请求（DNS_MAX_REQUESTS = DNS_TABLE_SIZE = 4,IDF 没有
  * 对应的 Kconfig）,8 个取网页任务同一刻各查各的,第 5 个起当场失败（实测:8 个里挂 3 个,esp-tls 报 getaddrinfo 失败）。
@@ -171,30 +173,53 @@ static esp_err_t dns_warm_serial(const char *url)
     return err;
 }
 
-/* 这个实例还有几个取网页在途（停实例时等它们用） */
+/* 这个实例还有几个取网页在途（停实例时等它们用）。
+ * 扫描在 s_fetch_mux 里:别的实例的 net_fetch 刚占下一个旧主人正好是本实例的槽时（used 已置、inst 还没清）,
+ * 不加锁会把它也数进去,停实例白等一轮 */
 int app_js_net_inflight(const app_js_inst_t *in)
 {
     int n = 0;
 
-    for (int i = 0; s_fetch != NULL && i < NET_FETCH_SLOTS; i++) {
+    if (s_fetch == NULL)
+        return 0;
+    taskENTER_CRITICAL(&s_fetch_mux);
+    for (int i = 0; i < NET_FETCH_SLOTS; i++) {
         if (s_fetch[i].used && !s_fetch[i].orphan && s_fetch[i].inst == in)
             n++;
     }
+    taskEXIT_CRITICAL(&s_fetch_mux);
     return n;
 }
 
-/* 等不及了:这个实例在途的取网页不再回传（回调句柄放掉——引擎随后就释放）,取网页任务回来自己收尾 */
+/* 等不及了:这个实例在途的取网页不再回传（回调句柄放掉——引擎随后就释放）,取网页任务回来自己收尾。
+ * 扫描同样在 s_fetch_mux 里（2026-12-26 第二遍复核补的——占槽加锁那次改动把 used 挪到了临界区第一句,
+ * 这里不加锁会读到"槽已被别的实例占下、inst 还留着本实例"的中间态,把人家刚发的请求当成自己的:句柄被放掉、
+ * 槽被标成孤儿,那一次取网页就永远等不到回调）。
+ * 临界区里只改槽位、把要放的句柄记下来;app_js_cb_release 和日志不能进临界区,出来再调 */
 void app_js_net_detach(app_js_inst_t *in)
 {
-    for (int i = 0; s_fetch != NULL && i < NET_FETCH_SLOTS; i++) {
+    app_js_cb_t *cbs[NET_FETCH_SLOTS];
+    uint8_t idxs[NET_FETCH_SLOTS];
+    int n = 0;
+
+    if (s_fetch == NULL)
+        return;
+    taskENTER_CRITICAL(&s_fetch_mux);
+    for (int i = 0; i < NET_FETCH_SLOTS; i++) {
         net_fetch_t *f = &s_fetch[i];
         if (!f->used || f->orphan || f->inst != in)
             continue;
-        app_js_cb_release(f->cb);
+        cbs[n] = f->cb;
+        idxs[n] = (uint8_t)i;
+        n++;
         f->cb = NULL;
         f->inst = NULL;
         f->orphan = true;
-        ESP_LOGW(TAG, "fetch #%d detached (instance stopping)", i);
+    }
+    taskEXIT_CRITICAL(&s_fetch_mux);
+    for (int k = 0; k < n; k++) {
+        app_js_cb_release(cbs[k]);
+        ESP_LOGW(TAG, "fetch #%d detached (instance stopping)", idxs[k]);
     }
 }
 
@@ -229,6 +254,8 @@ static void fetch_worker(void *arg)
     int64_t total = -1;
     int r = 0;
     bool posted = false;
+    bool psram_stack;
+    uint8_t idx;
     int tries;
 
     /* 先串行把域名解析一遍（文件头有说明）,再交给 HTTP 客户端照常连 */
@@ -266,40 +293,47 @@ static void fetch_worker(void *arg)
         esp_http_client_cleanup(client);
     }
     /* 结果必须投回发请求的那个实例的 js 任务,槽位、回调、正文缓冲是在那边收回去的。队列满了不能丢——
-     * 丢了这一槽就永远占着,漏两次 HTTPS 就再也发不出去。等 js 任务消化一下再投,最多等 1 秒 */
+     * 丢了就没人来收这个槽,漏两次 HTTPS 就再也发不出去。等 js 任务消化一下再投,最多等 1 秒。
+     * 从这里起,槽还回去以后不再读槽里的字段（别的请求可能已经占上）:先用得着的拷下来 */
     f->stack_free = (uint32_t)uxTaskGetStackHighWaterMark(NULL);   /* 趁任务还在,量一下栈用到多深（返回字节数） */
-    if (f->orphan) {
-        /* 发起的实例停了:槽位现在就收回,自己等收尸（句柄用自己的,不经槽位——槽位可能已被新请求占用） */
-        TaskHandle_t me = xTaskGetCurrentTaskHandle();
-        heap_caps_free(f->body);
-        f->body = NULL;
-        f->used = false;
-        if (f->psram_stack) {
-            fetch_reap_t *r = heap_caps_calloc(1, sizeof(*r), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-            const esp_timer_create_args_t args = { .callback = fetch_reap_cb, .arg = r, .name = "js_reap" };
-            if (r != NULL && esp_timer_create(&args, &r->timer) == ESP_OK) {
-                r->task = me;
-                esp_timer_start_once(r->timer, 100000);   /* 100ms 后来删自己 */
-                vTaskSuspend(NULL);
-            }
-            heap_caps_free(r);
-            ESP_LOGE(TAG, "fetch #%d orphan: reaper not created, stack leaked", f->idx);
+    psram_stack = f->psram_stack;
+    idx = f->idx;
+    if (!f->orphan) {
+        for (tries = 0; tries < 50 && !posted; tries++) {
+            posted = app_js_post(f->inst, APP_JS_JOB_FETCH, APP_JS_NO_SLOT, &f->idx, 1);
+            if (!posted)
+                vTaskDelay(pdMS_TO_TICKS(20));
         }
-        vTaskDelete(NULL);
+        if (posted && psram_stack) {
+            /* 栈在 PSRAM 的任务不能自删（静态分配的栈没人回收,会漏 12KB 栈和 TCB）。挂起自己,
+             * js 任务处理结果时用 vTaskDeleteWithCaps() 来删。下面这行正常情况下不会返回 */
+            vTaskSuspend(NULL);
+        }
+        if (posted)
+            vTaskDelete(NULL);   /* 内部栈的原路自删;槽位由 js 任务处理结果时收 */
+        /* 投不回去:发起的实例已经停了（detach 把 inst 清了）,或者队列满了整整 1 秒。没人会来收这个槽——
+         * 2026-12-26 以前走到这儿直接自删,槽位、正文 8KB、PSRAM 栈 12KB 全漏;现在按孤儿自己收。
+         * 队列满那种情况回调句柄还挂在实例的表里（只能在 js 任务里放,这边放不了）,漏一个 */
+        ESP_LOGE(TAG, "fetch #%d result dropped (%s)", idx,
+                 (f->inst == NULL) ? "instance stopping" : "job queue full for 1 s");
     }
-    for (tries = 0; tries < 50 && !posted; tries++) {
-        posted = app_js_post(f->inst, APP_JS_JOB_FETCH, APP_JS_NO_SLOT, &f->idx, 1);
-        if (!posted)
-            vTaskDelay(pdMS_TO_TICKS(20));
+    /* 没人要这个结果了:槽位现在就收回,自己等收尸（句柄用自己的,不经槽位——槽位可能已被新请求占用） */
+    heap_caps_free(f->body);
+    f->body = NULL;
+    taskENTER_CRITICAL(&s_fetch_mux);
+    f->used = false;   /* 最后一步,和占槽同一把锁:别的实例扫到这个空槽时,上面的收尾都已写完 */
+    taskEXIT_CRITICAL(&s_fetch_mux);
+    if (psram_stack) {
+        fetch_reap_t *r = heap_caps_calloc(1, sizeof(*r), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        const esp_timer_create_args_t args = { .callback = fetch_reap_cb, .arg = r, .name = "js_reap" };
+        if (r != NULL && esp_timer_create(&args, &r->timer) == ESP_OK) {
+            r->task = xTaskGetCurrentTaskHandle();
+            esp_timer_start_once(r->timer, 100000);   /* 100ms 后来删自己 */
+            vTaskSuspend(NULL);
+        }
+        heap_caps_free(r);
+        ESP_LOGE(TAG, "fetch #%d orphan: reaper not created, stack leaked", idx);
     }
-    if (!posted)
-        ESP_LOGE(TAG, "fetch #%d result dropped (job queue full for 1 s), slot leaked", f->idx);
-    if (f->psram_stack && posted) {
-        /* 栈在 PSRAM 的任务不能自删（静态分配的栈没人回收,会漏 12KB 栈和 TCB）。挂起自己,
-         * js 任务处理结果时用 vTaskDeleteWithCaps() 来删。下面这行正常情况下不会返回 */
-        vTaskSuspend(NULL);
-    }
-    /* 内部栈的原路自删;或结果被丢、不会有人来删——也只能自删,PSRAM 栈那 12KB 收不回来（上面已报错） */
     vTaskDelete(NULL);
 }
 
@@ -311,10 +345,26 @@ void app_js_net_fetch_done(app_js_inst_t *in, int idx)
     JSValue argv[2];
     char msg[48];
 
-    if (ctx == NULL || s_fetch == NULL || idx < 0 || idx >= NET_FETCH_SLOTS || !s_fetch[idx].used ||
-        s_fetch[idx].inst != in)
+    if (s_fetch == NULL || idx < 0 || idx >= NET_FETCH_SLOTS || !s_fetch[idx].used)
         return;
     f = &s_fetch[idx];
+    if (f->orphan) {
+        /* 作业投出来了、但停实例等不及已经 detach 了它（取网页任务读到 orphan 之前就投的）:没人会来收——
+         * 取网页任务投完就挂起等收尸,正文和槽位也都还占着。在这里按孤儿收（js 任务里调,和下面正常收尾同一边） */
+        if (f->task != NULL) {
+            vTaskDeleteWithCaps(f->task);
+            f->task = NULL;
+        }
+        heap_caps_free(f->body);
+        f->body = NULL;
+        taskENTER_CRITICAL(&s_fetch_mux);
+        f->used = false;
+        taskEXIT_CRITICAL(&s_fetch_mux);
+        ESP_LOGW(TAG, "fetch #%d orphan result reclaimed", idx);
+        return;
+    }
+    if (ctx == NULL || f->inst != in)
+        return;
     /* 栈在 PSRAM 的取网页任务在这里删:vTaskDeleteWithCaps() 先挂起它、确认它不在运行,再删任务并当场回收栈和 TCB。
      * 它这时要么已经自己挂起,要么正走到挂起那一步——两种情况这个函数都处理得了 */
     if (f->task != NULL) {
@@ -345,7 +395,9 @@ void app_js_net_fetch_done(app_js_inst_t *in, int idx)
     f->cb = NULL;
     heap_caps_free(f->body);
     f->body = NULL;
-    f->used = false;
+    taskENTER_CRITICAL(&s_fetch_mux);
+    f->used = false;   /* 最后一步,和占槽同一把锁:别的实例扫到这个空槽时,上面的收尾都已写完 */
+    taskEXIT_CRITICAL(&s_fetch_mux);
 }
 
 static JSValue net_fetch(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
@@ -398,7 +450,7 @@ static JSValue net_fetch(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     } else if (free_slot >= 0) {
         s_fetch[free_slot].used = true;         /* 先占下:别的实例再扫到它会跳过 */
         s_fetch[free_slot].is_tls = is_tls;     /* HTTPS 名额的计数要马上算上 */
-        s_fetch[free_slot].inst = NULL;         /* 还没主:停实例时数在途请求（inflight）不把它算进去 */
+        s_fetch[free_slot].inst = NULL;         /* 清掉上一个主人留下的 inst:那个实例停的时候（detach）才不会把这个刚易主的槽当成自己的在途请求 */
         s_fetch[free_slot].orphan = false;
     }
     taskEXIT_CRITICAL(&s_fetch_mux);

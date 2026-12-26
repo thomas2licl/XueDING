@@ -140,11 +140,13 @@ void app_js_ui_notice(app_js_inst_t *in, const char *text);
  * 拿不到 LVGL 锁时只注销、不释放（漏一份队列,记日志） */
 void app_js_ui_stop(app_js_inst_t *in);
 
-/* 取网页结束的收尾（js 任务里调,由核心在处理 APP_JS_JOB_FETCH 时转过来） */
+/* 取网页结束的收尾（js 任务里调,由核心在处理 APP_JS_JOB_FETCH 时转过来）。
+ * 这个槽已经被 detach（孤儿）时,在这里把取网页任务、正文、槽位收回去 */
 void app_js_net_fetch_done(app_js_inst_t *in, int idx);
 
 /* 停实例时用（js 任务里调）:这个实例还有几个取网页在途;等不及了就 app_js_net_detach——
- * 在途的那些结果不再回传,取网页任务自己收尾并等收尸 */
+ * 在途的那些结果不再回传,取网页任务自己收尾并等收尸（结果已经投出来的由 fetch_done 收）。
+ * 两个都在 app_js_net.c 的槽位自旋锁里扫 */
 int app_js_net_inflight(const app_js_inst_t *in);
 void app_js_net_detach(app_js_inst_t *in);
 
