@@ -266,7 +266,7 @@ LWIP_TCPIP_TASK_STACK_SIZE=2048     # 3072→2048
 | phy_init | 0xF000 | 4KB | 出厂 PHY 初始化参数,`esp_partition_read` 只读,**非 NVS** |
 | factory | 0x10000 | 8MB（尾 0x810000） | 固件 + EMBED 资源 |
 | （预留） | 0x810000~0xC10000 | 4MB | 未来 factory 扩 12MB 仍不动 storage 的余量 |
-| storage | 0xC10000 | 3MB（0x300000,尾 0xF10000） | **LittleFS,挂载点 `/store`**（2026-12-03 落地,`format_if_mount_failed=true` 首次上板自动格式化;write/read/delete/size 接口全经 storage_task,单次 ≤512KB,进度 §6.9 十四;2026-12-22 加 mkdir,现有 `/store/js` 目录给 JS 脚本用,见下表 `js` 行与 #106）;尾部约 960KB 富余。**`/store/js/main.js`**~~（板上脚本,2026-12-22 起 app_js 开机读;2026-12-24 起有写入方:设备管理页 `POST /api/script` 分块写——先 `app_storage_file_write_begin` 清空、再每块 ≤4KB `app_storage_file_write_append`,`POST /api/script/reset` 删掉;传完 / 退回后板子重启生效）~~（**2026-12-25 取消**;旧的 `main.js` 没人读、也没代码删它,留着无害;现有文件见架构 §7.7 ④：`custom<X>.js`、`wx<k>/`、`c<X>/`） |
+| storage | 0xC10000 | 3MB（0x300000,尾 0xF10000） | **LittleFS,挂载点 `/store`**（2026-12-03 落地,`format_if_mount_failed=true` 首次上板自动格式化;write/read/delete/size 接口全经 storage_task,单次 ≤512KB,进度 §6.9 十四;2026-12-22 加 mkdir,现有 `/store/js` 目录给 JS 脚本用,见下表 `js` 行与 #106）;尾部约 960KB 富余。**`/store/js/main.js`**~~（板上脚本,2026-12-22 起 app_js 开机读;2026-12-24 起有写入方:设备管理页 `POST /api/script` 分块写——先 `app_storage_file_write_begin` 清空、再每块 ≤4KB `app_storage_file_write_append`,`POST /api/script/reset` 删掉;传完 / 退回后板子重启生效）~~（**2026-12-25 取消,已是过去式**;旧的 `main.js` 没人读、也没代码删它,留着无害——用户 2026-12-26 定不补删它的代码;现有文件见架构 §7.7 ④：`custom<X>.js`、`wx<k>/`、`c<X>/`） |
 
 **nvs 分区三方 registry**（dump 实测;NVS 为日志式追加,同键新旧条目共存,下表为最新条目）：
 
