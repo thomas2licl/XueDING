@@ -22,6 +22,11 @@ CONFIG_LV_FONT_MONTSERRAT_16=y
 CONFIG_LV_FONT_MONTSERRAT_24=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
 CONFIG_LV_TXT_BREAK_CHARS=" ,.;:-_"
+# 字库位图上限（2026-12-26:两个中文字库扩到 GB2312 全集 6763 字）:LV_FONT_FMT_TXT_LARGE 不开时,
+# 每个字形的描述里 bitmap_index 只有 20 位——一份字库的位图最大 1MB（lv_font_fmt_txt.h）,24 号全字库的位图是 1,820,857 字节,
+# lv_font_conv 生成的 C 文件末尾会直接 #error。开了以后每个字形的描述从 8 字节变 16 字节（const,只占 flash）:
+# 两个中文字库各约 +55KB,其余几个小字库忽略不计;渲染走的还是同一套代码。
+CONFIG_LV_FONT_FMT_TXT_LARGE=y
 CONFIG_LV_USE_SNAPSHOT=y
 CONFIG_LV_USE_SYSMON=y
 # S1.7:关闭 LVGL 屏上性能监视器——它在右下角周期刷新文本,自我维持刷新循环,

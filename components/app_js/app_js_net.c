@@ -20,7 +20,8 @@
  * 这样一次取网页占的内部 RAM 只剩 HTTP 客户端的零碎,实测约 5KB（原先是约 47KB）。
  *
  * 多实例（2026-12-25）:请求槽位是所有脚本实例共用的,哪个实例发的请求,结果就投回哪个实例的作业队列、
- * 在它的 js 任务里调回调（net_fetch_t 的 inst）。
+ * 在它的 js 任务里调回调（net_fetch_t 的 inst）。找空槽和占槽在一把自旋锁里做成一步
+ * （2026-12-26:几个实例同时发请求会撞进同一个槽,见 net_fetch 里的一段）。
  *
  * 域名解析要排队（2026-12-25）:lwIP 同时只容纳 4 个 DNS 请求（DNS_MAX_REQUESTS = DNS_TABLE_SIZE = 4,IDF 没有
  * 对应的 Kconfig）,8 个取网页任务同一刻各查各的,第 5 个起当场失败（实测:8 个里挂 3 个,esp-tls 报 getaddrinfo 失败）。
@@ -102,6 +103,10 @@ typedef struct {
 } net_fetch_t;
 
 static net_fetch_t *s_fetch;
+
+/* 找空槽和占槽的自旋锁:槽位表是所有脚本实例共用的,几个实例的 js 任务可能同时在两个核上跑 net.fetch
+ * （2026-12-26 收工复核抓到的崩溃,见 net_fetch 里的一段） */
+static portMUX_TYPE s_fetch_mux = portMUX_INITIALIZER_UNLOCKED;
 
 /* 域名解析排队:同一时刻只有一个取网页任务在查 DNS（文件头有说明）。
  * 失败记录只在持有这把锁时读写 */
@@ -374,6 +379,12 @@ static JSValue net_fetch(JSContext *ctx, JSValueConst this_val, int argc, JSValu
         return JS_FALSE;
     }
     is_tls = (strncmp(url, "https://", 8) == 0);
+    /* 找空槽和占下它必须是一步:槽位表是所有实例共用的,几个实例的 js 任务可能同时在两个核上跑 net.fetch。
+     * 2026-12-26 收工复核抓到的崩溃就出在这儿——两路同时看中同一个空槽,后一路把 body / inst / task 整个覆盖:
+     * 先完的那一路让 js 任务把 body 放掉,另一路还在 TLS 握手,第一次读正文就往空指针上拷
+     * （StoreProhibited,esp_http_client_read 里的 memcpy）;更早见过一次来路不明的 HTTP 400,多半也是网址被覆盖了一半 */
+    bool https_full = false;
+    taskENTER_CRITICAL(&s_fetch_mux);
     for (i = 0; i < NET_FETCH_SLOTS; i++) {
         if (s_fetch[i].used) {
             if (s_fetch[i].is_tls)
@@ -383,6 +394,15 @@ static JSValue net_fetch(JSContext *ctx, JSValueConst this_val, int argc, JSValu
         }
     }
     if (is_tls && tls_busy >= NET_FETCH_HTTPS_MAX) {
+        https_full = true;
+    } else if (free_slot >= 0) {
+        s_fetch[free_slot].used = true;         /* 先占下:别的实例再扫到它会跳过 */
+        s_fetch[free_slot].is_tls = is_tls;     /* HTTPS 名额的计数要马上算上 */
+        s_fetch[free_slot].inst = NULL;         /* 还没主:停实例时数在途请求（inflight）不把它算进去 */
+        s_fetch[free_slot].orphan = false;
+    }
+    taskEXIT_CRITICAL(&s_fetch_mux);
+    if (https_full) {
         JS_FreeCString(ctx, url);
         return JS_ThrowInternalError(ctx, "too many https fetches in flight (%d)", tls_busy);
     }
@@ -394,8 +414,6 @@ static JSValue net_fetch(JSContext *ctx, JSValueConst this_val, int argc, JSValu
     strlcpy(f->url, url, sizeof(f->url));
     JS_FreeCString(ctx, url);
 
-    f->inst = app_js_inst_of(ctx);
-    f->orphan = false;
     f->cb = app_js_cb_hold(ctx, argv[1]);
     f->body = heap_caps_malloc(NET_FETCH_MAX_BODY + 1, MALLOC_CAP_SPIRAM);
     if (f->cb == NULL || f->body == NULL) {
@@ -403,18 +421,18 @@ static JSValue net_fetch(JSContext *ctx, JSValueConst this_val, int argc, JSValu
         f->cb = NULL;
         heap_caps_free(f->body);
         f->body = NULL;
+        f->used = false;                        /* 占下的槽还回去 */
         return JS_ThrowInternalError(ctx, "fetch: no memory / callback slots full");
     }
+    f->inst = app_js_inst_of(ctx);
     f->len = 0;
     f->status = 0;
     f->err = ESP_ERR_INVALID_STATE;
     f->truncated = false;
-    f->is_tls = is_tls;
     f->idx = (uint8_t)free_slot;
     f->task = NULL;
     f->psram_stack = false;
     f->stack_free = 0;
-    f->used = true;
     /* 栈优先放 PSRAM;PSRAM 分不到就退回内部 RAM 栈（行为与搬栈之前一样） */
     if (xTaskCreateWithCaps(fetch_worker, "js_fetch", NET_FETCH_TASK_STACK, f, NET_FETCH_TASK_PRIO,
                             &f->task, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) == pdPASS) {

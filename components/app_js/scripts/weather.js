@@ -12,6 +12,9 @@
 //   右栏 = 未来 5 个小时（时 / 48px 图标 / 温度 / 降雨概率）,一直铺到屏幕最右边;
 //   在右栏上下滑切到"未来 5 天"（星期 / 48px 图标 / 最高 / 最低）,再滑切回来（2026-12-24）。
 //   第三版左下的体感和日出日落这一版不显示了。
+// 主页的天气卡（2026-12-26）:这一屏每次拿到数据、或者没有数据时状态变了,就把摘要交给主页（report → ui.homeCard）;
+//   主页一个显示的地点一张卡,卡上的降水量是今天的累计降水（毫米）、紫外线是今天的最大紫外线指数（按等级）;
+//   卡上的地名只留"·"前面那段（"驻马店 · 河南"只显示"驻马店"）,这一页的地名仍是全名。
 // C 在这一页什么都不画,只管导航和页点。接口说明见 设计/JS运行时与脚本接口.md。
 // 所有回调都在 JS 任务里跑,别写死循环（单次超 1 秒会被中断）。
 
@@ -30,19 +33,20 @@ const RETRY_MS = [2 * 60 * 1000, 5 * 60 * 1000, 10 * 60 * 1000];   // 取失败�
 const KEY_MAIN = 'wx', KEY_DAY = 'wxd', KEY_LOC = 'wxloc';   // 缓存键（store,单个值上限 4000 字节）;wxloc 记前两份是哪个地点的
 const KEY_LOCS = 'locs';                                 // 地点库在 store 里的键（设备管理页写,脚本只读）
 // 两次取数。主数据那次的网址 218 字节,离运行时的 239 字节上限只差一点——再往 current / hourly 里加字段放不下,
-// 未来 5 天另起一次请求（网址约 160 字节;今天 = 第 0 条,左栏的最高 / 最低温也从它来。2026-12-24 之前这次请求
-// 只要今昨两天的最高最低温）
+// 未来 5 天另起一次请求（网址约 188 字节;今天 = 第 0 条,左栏的最高 / 最低温和主页天气卡的降水量、紫外线都从它来。
+// 2026-12-24 之前这次请求只要今昨两天的最高最低温;2026-12-26 加了 precipitation_sum = 当天累计降水,毫米,
+// 和 uv_index_max = 当天最大紫外线指数）
 const MAIN_Q = '&current=temperature_2m,relative_humidity_2m,weather_code' +
                '&hourly=temperature_2m,weather_code,precipitation_probability&forecast_days=2&timezone=auto';
-const DAY_Q = '&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=5&timezone=auto';
+const DAY_Q = '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,uv_index_max&forecast_days=5&timezone=auto';
 
 // WMO 天气码 → [中文, 白天图标, 夜间图标]。夜间图标省略时与白天相同。
-// 中文最多三个字:天气现象那一格只有 184..290 宽;而且只能用字库里有的字（GB2312 一级,二级字会画成方框——
-// 48 原本写"雾凇","凇"是二级字,改成"冻雾";加文案前用 tools/fonts/glyph_preview.py 核一下）
+// 中文最多三个字:天气现象那一格只有 184..290 宽;而且只能用字库里有的字（GB2312 全集,2026-12-26 起;之前只有一级字,
+// 48 的"雾凇"曾因此临时写成"冻雾",字库扩完当天改回）;加文案前用 tools/fonts/glyph_preview.py 核一下）
 const WMO = {
   0: ['晴', 'sun', 'moon'], 1: ['少云', 'cloud-sun', 'moon'], 2: ['多云', 'cloud-sun', 'cloud'],
   3: ['阴', 'cloud'],
-  45: ['雾', 'smog'], 48: ['冻雾', 'smog'],
+  45: ['雾', 'smog'], 48: ['雾凇', 'smog'],
   51: ['毛毛雨', 'cloud-rain'], 53: ['毛毛雨', 'cloud-rain'], 55: ['毛毛雨', 'cloud-showers-heavy'],
   56: ['冻雨', 'cloud-rain'], 57: ['冻雨', 'cloud-showers-heavy'],
   61: ['小雨', 'cloud-rain'], 63: ['中雨', 'cloud-rain'], 65: ['大雨', 'cloud-showers-heavy'],
@@ -98,8 +102,9 @@ function hourIndex(times, now) {
   }
   return 0;
 }
-// 未来 5 天:每天 { date, code 天气码, lo, hi },哪一项数据源没给就是 null;今天 = 第 0 条。
-// 不满 5 条的当没有（2026-12-24 之前的缓存只有今昨两天,格式对不上）
+// 未来 5 天:每天 { date, code 天气码, lo, hi, rain 当天累计降水（毫米）, uv 当天最大紫外线指数 },哪一项数据源没给
+// 就是 null;今天 = 第 0 条。不满 5 条的当没有（2026-12-24 之前的缓存只有今昨两天,格式对不上;2026-12-26 之前的
+// 缓存没有 rain / uv,主页卡片上显示 "--"）
 function parseDays(d) {
   const a = d && d.daily;
   if (!a || !a.time || a.time.length < 5) return null;
@@ -107,7 +112,8 @@ function parseDays(d) {
   for (let i = 0; i < 5; i++) {
     if (typeof a.time[i] !== 'string') return null;
     const pick = (arr) => (arr && typeof arr[i] === 'number') ? arr[i] : null;
-    out.push({ date: a.time[i], code: pick(a.weather_code), lo: pick(a.temperature_2m_min), hi: pick(a.temperature_2m_max) });
+    out.push({ date: a.time[i], code: pick(a.weather_code), lo: pick(a.temperature_2m_min), hi: pick(a.temperature_2m_max),
+               rain: pick(a.precipitation_sum), uv: pick(a.uv_index_max) });
   }
   return out;
 }
@@ -202,8 +208,9 @@ let busy = false;          // 主请求在途
 let fresh = false;         // 手上有没有能显示的数据
 let fails = 0;             // 连续失败次数（决定退避多久）
 let last = null;           // 最近一份主数据（判 5 天缓存的"今天"对不对）
-let days = null;           // 未来 5 天:[{ date, code, lo, hi }],今天 = [0]
+let days = null;           // 未来 5 天:[{ date, code, lo, hi, rain, uv }],今天 = [0]
 let rightMode = 'hours';   // 右栏现在显示哪种:'hours' 未来 5 个小时 / 'days' 未来 5 天
+let statusText = '';       // 还没有数据时天气现象那一格放的状态文字（主页的天气卡也拿它去显示）
 
 function iconColor(name) {
   return name === 'sun' ? 'orange' : (name === 'moon' ? 'dim' : 'sky');
@@ -229,6 +236,7 @@ function renderMain(d) {
 
   last = d;
   renderRight();
+  report();
 }
 
 // ---- 右栏 ----
@@ -301,17 +309,56 @@ function renderDays() {
   }
 }
 
-// 左栏那两格 = 今天的最高 / 最低（5 天里的第 0 条）
+// 左栏那两格 = 今天的最高 / 最低（5 天里的第 0 条）。5 天数据比主数据晚到,主页卡片上的降水量和紫外线跟着这一步才有
 function renderToday() {
   const t = days && days[0];
   ui.set_text(hiV, t ? num(t.hi, '°') : '--');
   ui.set_text(loV, t ? num(t.lo, '°') : '--');
+  report();
 }
 
 function setStatus(text) {             // 还没有数据时,天气现象那一格拿来放状态,挪到大温度的 "--" 右边
+  statusText = text;
   ui.set_text(cond, text);
   ui.set_color(cond, 'dim');
   ui.set_pos(cond, STATUS_X, COND_Y);
+  report();
+}
+
+// ---- 主页的天气卡（2026-12-26）----
+// 把这一屏的摘要交给主页:主页一个显示的地点一张卡,第 ui.slot 张对应这一屏（空转的屏没有卡,不交）。
+// 有数据 = 地名 / 当前温度 / 图标 / 天气现象 / 降水量 / 紫外线 / 湿度;没有数据 = 地名 + 状态文字那一句。
+// 数据或状态一变就再交一次（拿到数据、状态变了、5 天数据到了、改了地名）;卡片由主页自己画,最多晚 1 秒
+function shortName(s) {
+  // 卡片上的地名只留"·"前面那段（"驻马店 · 河南" → "驻马店";用户 2026-12-26 定）,没有"·"的原样
+  const i = s.indexOf('·');
+  return (i < 0 ? s : s.slice(0, i)).trim();
+}
+function rainText(t) {
+  // 今天累计降水（毫米）:不满 100 带一位小数,满 100 只留整数（卡片那一格放不下"降水 128.0mm"）;
+  // 5 天数据还没到 / 这一家没给 = "--"
+  const v = t ? t.rain : null;
+  if (v === null || v === undefined) return '降水 --';
+  return '降水 ' + (v >= 100 ? '' + Math.round(v) : v.toFixed(1)) + 'mm';
+}
+// 紫外线指数（WHO 的分档）→ 等级:0~2 最弱、3~4 弱、5~6 中等、7~9 强、10 以上 很强
+const UV_LEVELS = [[3, '最弱'], [5, '弱'], [7, '中等'], [10, '强']];
+function uvText(t) {
+  const v = t ? t.uv : null;
+  if (v === null || v === undefined) return '紫外线 --';
+  let s = '很强';
+  for (let i = 0; i < UV_LEVELS.length; i++) {
+    if (v < UV_LEVELS[i][0]) { s = UV_LEVELS[i][1]; break; }
+  }
+  return '紫外线 ' + s;
+}
+function report() {
+  if (!home) return;
+  if (!last) { ui.homeCard({ name: shortName(home.name), status: statusText }); return; }
+  const c = last.current, w = wmo(c.weather_code, isNight(c.time));
+  ui.homeCard({ name: shortName(home.name), temp: r0(c.temperature_2m), icon: w.icon, color: iconColor(w.icon),
+                text: w.text, rain: rainText(days ? days[0] : null), uv: uvText(days ? days[0] : null),
+                hum: '湿度 ' + num(c.relative_humidity_2m, '%') });
 }
 
 function onFail(err) {
@@ -443,6 +490,7 @@ sys.on('storeChanged', function (key) {
     if (nh && nh.name !== home.name) {
       home = nh;
       ui.set_text(nameL, fitName(home.name));
+      report();                       // 主页那张卡上的地名也跟着换
     }
     return;
   }

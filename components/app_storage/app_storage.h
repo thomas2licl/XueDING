@@ -62,7 +62,7 @@ esp_err_t app_storage_nvs_set_blob(const char *ns, const char *key,
 
 /* 异步写：数据在入队前复制，返回 ESP_OK 仅表示成功入队，不代表已落盘。
  * 实际写入结果由 storage_task 记录日志（失败不回报、不重试）。
- * 现役调用方：闹钟单次响完自删（slow_tick 上下文）、声音音量与显示配置、语音灵敏度（界面任务松手/点选时,不宜原地等写完）；脚本 store.set（js 任务,2026-12-22 起）；板上网页服务写地点库 js/locs（httpd 任务,先入队再发 LL_EV_STORE_CHANGED,2026-12-24）。
+ * 现役调用方：闹钟单次响完自删（slow_tick 上下文）、声音音量与显示配置、语音灵敏度（界面任务松手/点选时,不宜原地等写完）；自定义界面槽位开关 ll/custom（app_js,2026-12-25 起;脚本 store.set 同日起改走 LittleFS 文件接口,不再写 NVS）；板上网页服务写地点库 js/locs（httpd 任务,先入队再发 LL_EV_STORE_CHANGED,2026-12-24）。
  * 队列满时入队最多阻塞 APP_STORAGE_NVS_TIMEOUT_MS（与同步接口同一超时）。 */
 esp_err_t app_storage_nvs_set_blob_async(const char *ns, const char *key,
                                          const void *data, size_t len);

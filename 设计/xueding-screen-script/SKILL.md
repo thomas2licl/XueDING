@@ -13,26 +13,26 @@ description: 给 XueDING 桌面终端（微雪 ESP32-S3-Touch-LCD-3.49，640×17
 SKILL.md                   本文件
 reference/device.md        设备与屏幕参数、主题调色板、字号与字宽、版式规矩、参考图说明  ← 写之前读
 reference/runtime-api.md   运行时接口（console / sys / net / store / ui）、事件、护栏、写法硬规矩  ← 写之前读
-reference/gb2312_level1.txt 字库里有的全部字（xueding.py glyphs 用）
+reference/gb2312_all.txt 字库里有的全部字（GB2312 全集 + 符号;xueding.py glyphs 用）
 reference/img/             参考图:weather / home / settings（整机风格）, countdown / min（例子）
 examples/min.js            最小模板（建控件 + 定时器 + 事件 + 存储 + 取网页）
 examples/countdown.js      完整例子（倒数日页）
 scripts/xueding.py         state / check / glyphs / upload / on / off / get / delete / shot
 scripts/screen_shot.py     截图（xueding.py shot 用它）
-scripts/gen_glyph_list.py  字库变了重新生成 gb2312_level1.txt
+scripts/gen_glyph_list.py  字库变了重新生成 gb2312_all.txt
 ```
 
 ## 流程（五步）
 
-**0. 先问清三件事**（用户没说就问，别猜）：① 用哪个槽位（0~3；`state` 看哪个空着）；② 这一屏显示什么（一句话 + 要突出的那个数）；③ 数据从哪来——固定内容 / 取网页（给网址，公开数据、最终地址）/ 读地点库 `locs`。
+**0. 先看板上有什么，再问清三件事**（用户没说就问，别猜）。先 `python scripts/xueding.py state`：每个槽位有没有脚本（只报大小）、开关开着没、在不在跑、有没有出错——**`state` 不报这一页是什么**。有脚本的槽位再 `python scripts/xueding.py get <槽位>` 读回源码看开头的注释（开关开着的顺手 `shot c<槽位>` 看一眼画面），把"每一槽现在是什么页面"列给用户看。然后问清：① 用哪个槽位——优先用没有脚本的；四个都有脚本时**让用户挑覆盖哪个**，别自己定；② 这一屏显示什么（一句话 + 要突出的那个数）；③ 数据从哪来——固定内容 / 取网页（给网址，公开数据、最终地址）/ 读地点库 `locs`。
 
-**1. 读 `reference/device.md` 和 `reference/runtime-api.md`**，再照 `examples/min.js` 的骨架写：开机建好控件，回调里只改。版式照天气页的节奏（顶行 y10 / 视觉中心 y53 / 底行 y126，左右边距 12），颜色只用调色板。
+**1. 读 `reference/device.md` 和 `reference/runtime-api.md`**，再照 `examples/min.js` 的骨架写：开机建好控件，回调里只改。版式照天气页的节奏（顶行 y14 / 视觉中心 y53 / 底行 y126，左边距 14;右边没有贴边的文字——右栏 5 列的中心最右在 x605），颜色只用调色板。**开头写两三行注释**（这一页是什么、哪个槽位、日期、数据从哪来）——板子上只存 `custom<X>.js`、没有名字字段，以后 `get` 回来全靠这几行认。
 
 **2. 本地检查**（Python 3 不用装库；命令在 SKILL_DIR 下跑，或者写 `python <SKILL_DIR>/scripts/xueding.py …` 用绝对路径也行——它按自己所在目录找 `reference/`）：
 
 ```
-python scripts/xueding.py check <脚本.js>          语法（找得到 node 就 node --check）
-python scripts/xueding.py glyphs <脚本.js>         文案里的字板上画不画得出来（字库只有 GB2312 一级）
+python scripts/xueding.py check <脚本.js>          语法（找得到 node 就 node --check:PATH 里没有就用仓库自带的便携版）
+python scripts/xueding.py glyphs <脚本.js>         文案里的字板上画不画得出来（字库是 GB2312 全集,繁体 / 生僻字 / emoji 不行）
 ```
 
 **3. 上传**（默认 IP 192.168.6.111，密码是固件里的默认值；别的板子加 `--ip` / `--pass`）：
@@ -50,7 +50,7 @@ python scripts/xueding.py shot <out.png> c<槽位>    截图看画面（看图�
 
 对着图检查：有没有方框字、压没压到页点那一小块（底部正中 y160~163）、文字被屏幕边裁掉没有、灰字看不清没有、数字变了之后单位有没有跟着挪、有没有东西叠在一起。有问题改了重传（开关开着时 upload = 当场换新脚本）。
 
-**5. 收尾**：用户说可以了，把最终脚本留在板上，告诉他在设备管理页（`http://<板子 IP>/`）的"自定义界面"里能看到、能关；要拿掉就 `python scripts/xueding.py delete <槽位>`。
+**5. 收尾**：用户说可以了，把最终脚本留在板上，电脑上留一份脚本文件（文件名写明是什么页面）并告诉他放在哪（要不要入库他说了算）；告诉他在设备管理页（`http://<板子 IP>/`）的"自定义界面"里能看到、能关；要拿掉就 `python scripts/xueding.py delete <槽位>`。
 
 ## 硬规矩（违反哪一条板子上都会出问题）
 
@@ -58,7 +58,7 @@ python scripts/xueding.py shot <out.png> c<槽位>    截图看画面（看图�
 2. **不写死循环、不写长循环**：单次超 1 秒被中断——顶层被中断 = 整个脚本没起来（页面一片空白 / "脚本出错"）。
 3. **别对字符串用 `for...of` / 展开 / `Array.from` / 解构**——板上这版引擎的字符串迭代器不前进，`for (const ch of 'abc')` 是死循环。逐字处理用 `split('')` 或下标循环。数组没问题。
 4. **取网页是回调**：`net.fetch(url, cb)` 返回 `false` = 没网、不会有回调，要自己重试；失败退避自己写；地址写最终地址（不跟重定向）；同时最多 8 个；一次 HTTPS 5~7 秒，别几秒一次。
-5. **文字只能用字库里有的字**（GB2312 一级；二级字 / emoji / 生僻字 = 方框），单个控件 ≤127 字节；`font: 64` 只有数字和 `: % - +`，"天 / ℃"另起 24px 的 label。
+5. **文字只能用字库里有的字**（GB2312 全集 6763 字 + 常用符号；繁体字、GB2312 以外的生僻字、emoji = 方框），单个控件 ≤127 字节；`font: 64` 只有数字和 `: % - +`，"天 / ℃"另起 24px 的 label。
 6. **画布 640×172，一屏一个视觉中心**，不滚动；底行别压页点；夜间模式盖在上面，脚本不用管。
 7. **同一个事件只订一次**；定时器最多 12 个；别在回调里反复建控件。
 8. **`Date` 可用**（东八区），但对时之前是 1970——`getFullYear() < 2020` 当"还没对时"处理。

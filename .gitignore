@@ -14,5 +14,8 @@ Thumbs.db
 
 # 字体生成工具链（便携 node + lv_font_conv + 字体源,2026-12-07;不入库,见 tools/fonts/README.md）
 tools/fonts/.tools/
+# 字库再生成时现算的两张字符表（2026-12-26:gen_gb2312.py / extract_symbols.py 的产物,照 README 重新生成就有）
+tools/fonts/gb2312_all.txt
+tools/fonts/fa_ranges.txt
 
 __pycache__/

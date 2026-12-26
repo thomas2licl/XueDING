@@ -12,7 +12,7 @@
 #   - LV_SYMBOL_*(0xFxxx)已合并进 16/24px 中文字体,图标+中文可单 label 混排
 
 set -e
-SYMS=$(cat gb2312_level1.txt)
+SYMS=$(cat gb2312_all.txt)
 FA=$(cat fa_ranges.txt)   # 由 extract_symbols.py 从 lv_symbol_def.h 生成
 FAW=../../managed_components/lvgl__lvgl/scripts/built_in_font/FontAwesome5-Solid+Brands+Regular.woff
 

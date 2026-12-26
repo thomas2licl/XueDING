@@ -3,8 +3,8 @@
 
 用法（Python 3,不用装库;IP 默认 192.168.6.111、密码默认就是固件里那个,--ip / --pass 或环境变量 XUEDING_IP / XUEDING_PASS 可换）:
     python xueding.py state                        板子现状:页面顺序、4 个槽位（有无脚本 / 开关 / 在不在跑 / 最近一次出错）、网络
-    python xueding.py check <脚本.js>              语法检查（找得到 node 就 node --check;找不到提示跳过,不算失败）
-    python xueding.py glyphs <文字…> | <文件.js>   这些字板上画不画得出来（字库表 = reference/gb2312_level1.txt）
+    python xueding.py check <脚本.js>              语法检查（PATH 或仓库自带的便携版 node 里找得到就 node --check;都没有才提示跳过,不算失败）
+    python xueding.py glyphs <文字…> | <文件.js>   这些字板上画不画得出来（字库表 = reference/gb2312_all.txt,GB2312 全集）
     python xueding.py upload <槽位 0-3> <脚本.js>  上传并打开这一槽的"显示运行"开关——马上生效,板子上那一页立刻换（--off = 只传不开）
     python xueding.py on <槽位> | off <槽位>       拨开关:开 = 起实例、页面进导航;关 = 停实例、页面退出导航
     python xueding.py get <槽位> [out.js]          读回板上这一槽的脚本（不给 out.js 就打到屏幕）
@@ -102,7 +102,7 @@ def cmd_check(b, args):
 
 
 def glyph_set():
-    path = os.path.join(REF, 'gb2312_level1.txt')
+    path = os.path.join(REF, 'gb2312_all.txt')
     s = open(path, encoding='utf-8').read()
     chars = set()
     for line in s.splitlines():

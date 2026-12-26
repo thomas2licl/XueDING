@@ -15,23 +15,31 @@ def parse(path):
     def block(name):
         m = re.search(name + r'\[\] = \{(.*?)\};', src, re.S)
         body = re.sub(r'/\*.*?\*/', '', m.group(1), flags=re.S)
-        return [int(x, 16) for x in re.findall(r'0x[0-9a-fA-F]+', body)]
+        # unicode_list 写的是 16 进制,glyph_id_ofs_list（uint8_t）写的是 10 进制,两种都认
+        # （2026-12-26 字库扩到 GB2312 全集后才有带空洞的 FORMAT0_FULL 段,以前没这种数组）
+        return [int(x, 16) if x[:2].lower() == '0x' else int(x)
+                for x in re.findall(r'0x[0-9a-fA-F]+|\d+', body)]
     bitmap = block('glyph_bitmap')
     dsc = [[int(v) for v in g] for g in re.findall(
         r'\{\.bitmap_index = (\d+), \.adv_w = (\d+), \.box_w = (\d+), \.box_h = (\d+), \.ofs_x = (-?\d+), \.ofs_y = (-?\d+)\}', src)]
+    # 字形号的算法照 LVGL 的 get_glyph_dsc_id（lv_font_fmt_txt.c）:*_TINY = 起始号 + 序号,
+    # 其余 = 起始号 + 偏移表里的值;FORMAT0_FULL 里不在首位的 0 = 这个码位没有
     cmap = {}
     for start, length, gid_start, ul, gol, list_len, typ in re.findall(
             r'\.range_start = (\d+), \.range_length = (\d+), \.glyph_id_start = (\d+),\s*'
             r'\.unicode_list = (\w+), \.glyph_id_ofs_list = (\w+), \.list_length = (\d+), '
             r'\.type = LV_FONT_FMT_TXT_CMAP_(\w+)', src):
         start, length, gid_start, list_len = int(start), int(length), int(gid_start), int(list_len)
-        if 'SPARSE' in typ:
-            base = 0 if ul.endswith('FULL') else start
-            for i, v in enumerate(block(ul)[:list_len]):
-                cmap[v + base] = (gid_start + i) if typ.endswith('TINY') else block(gol)[i]
-        else:
+        if typ == 'FORMAT0_TINY':
             for i in range(length):
-                cmap[start + i] = (gid_start + i) if typ.endswith('TINY') else block(gol)[i]
+                cmap[start + i] = gid_start + i
+        elif typ == 'FORMAT0_FULL':
+            for i, g in enumerate(block(gol)[:length]):
+                if i == 0 or g != 0:
+                    cmap[start + i] = gid_start + g
+        else:
+            for i, v in enumerate(block(ul)[:list_len]):
+                cmap[v + start] = gid_start + (i if typ == 'SPARSE_TINY' else block(gol)[i])
     def num(field, cast=float):
         m = re.search(r'\.' + field + r' = (\d+)', src)
         return cast(m.group(1)) if m else 0

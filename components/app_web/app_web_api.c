@@ -46,7 +46,7 @@ static const char *TAG = "app_web";
 #define WEB_AUTH_SCHEME   "Bearer "
 #define WEB_PASSWORD      "xxxXue"
 
-/* 脚本的键值存储（app_js 的 store.*）所在的 NVS 命名空间:地点库 locs 和天气缓存 wx 都在那里 */
+/* 地点库 locs 所在的 NVS 命名空间（JS 的 store 命名空间;2026-12-25 起脚本的其余键和天气缓存都搬去了 LittleFS） */
 #define WEB_STORE_NS      "js"
 
 /* 应答一个 JSON 错误:status 是 HTTP 状态行（如 "401 Unauthorized"）,必须是字符串常量 */
@@ -529,7 +529,7 @@ esp_err_t app_web_api_locs(httpd_req_t *req)
     cJSON_Delete(norm);
     if (json == NULL) return web_reply_error(req, "500 Internal Server Error", "no memory");
 
-    /* 写进脚本的键值存储:和脚本自己的 store.set 同一个命名空间、同一种格式（不带结尾 0 的字符串）。
+    /* 写进 NVS 命名空间 js 的 locs 键:开机 C 要先读它算屏数,所以留在 NVS（脚本 store.get('locs') 读的就是这一份,不带结尾 0）。
      * 先把写入排给 storage_task,再发事件:队列先进先出,脚本收到事件去读的时候这次写已经落地 */
     const esp_err_t err = app_storage_nvs_set_blob_async(WEB_STORE_NS, WEB_LOC_KEY, json, strlen(json));
     cJSON_free(json);

@@ -109,7 +109,7 @@ void app_ui_nav_push(lv_obj_t *scr);   /* 进入二级页（从右滑入,一级�
 bool app_ui_nav_pop(void);             /* 返回一级页（向右滑出,触发 on_show）;无二级页返回 false */
 bool app_ui_nav_is_secondary(void);    /* 当前是否显示二级页 */
 
-/* 占位页工厂（真页面随 U3~U11 逐页替换;中文字体引入后页面名换中文） */
+/* 占位页工厂（真页面随 U3~U11 逐页替换;现在只剩相册 / 提醒两页在用） */
 lv_obj_t *app_ui_nav_placeholder(const char *name, const char *symbol);
 
 /* ---- 竖向手势转发（U3b 主页三槽卡片）----

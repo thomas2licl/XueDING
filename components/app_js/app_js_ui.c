@@ -19,6 +19,9 @@
  *   ui.del(id) → bool
  *   ui.width / ui.height                                内容区尺寸（640 / 172）,排版用
  *   ui.slot                                             这个实例的槽位号 0~3（2026-12-25）
+ *   ui.homeCard({name, temp, icon, color, text, rain, uv, hum, status}) → bool
+ *                                                       把这一屏的摘要交给主页的天气卡（2026-12-26,只有画在
+ *                                                       天气页上的实例有效;设计/主页天气卡设计.md）
  *
  * 入队即返回,不等界面;队列满了这次操作丢弃（建控件的那三个抛异常并收回句柄,其余返回 false）。
  * 坐标 = 内容区自己的坐标,左上角 (0,0);越出内容区的部分被裁掉。
@@ -39,6 +42,7 @@
 #include "bsp_lcd.h"
 #include "app_ui.h"
 #include "app_ui_nav.h"      /* UI_PAGE_ID_* */
+#include "ui_home_cards.h"   /* home_cards_set_wx:天气卡的摘要交给主页 */
 #include "ui_style.h"
 
 #include "app_js_internal.h"
@@ -379,6 +383,27 @@ static void opt_hidden(JSContext *ctx, JSValueConst obj, bool *out)
     JS_FreeValue(ctx, v);
 }
 
+/* 读选项里的一项文字:没写 / null = 空串;数字也收（转成串）;超长的按字截掉 */
+static bool opt_str(JSContext *ctx, JSValueConst obj, const char *name, char *dst, size_t cap)
+{
+    JSValue v = JS_GetPropertyStr(ctx, obj, name);
+    bool ok = true;
+
+    if (JS_IsUndefined(v) || JS_IsNull(v)) {
+        dst[0] = '\0';
+    } else {
+        const char *s = JS_ToCStringLen2(ctx, NULL, v, 0);
+        if (s == NULL) {
+            ok = false;
+        } else {
+            utf8_copy(dst, cap, s);
+            JS_FreeCString(ctx, s);
+        }
+    }
+    JS_FreeValue(ctx, v);
+    return ok;
+}
+
 /* 颜色值:数字 0xRRGGBB 或调色板名字。不认识的名字抛异常、返回 false */
 static bool value_color(JSContext *ctx, JSValueConst val, const char *what, uint32_t *out)
 {
@@ -439,6 +464,63 @@ static bool opt_px(JSContext *ctx, JSValueConst obj, const char *what, bool icon
     if (ok)
         *out = (uint8_t)n;
     return ok;
+}
+
+/* ui.homeCard({name, temp, icon, color, text, rain, uv, hum, status}) → bool
+ * 把这一屏的摘要交给主页的天气卡（2026-12-26,设计/主页天气卡设计.md）:主页一个显示的地点一张卡,
+ * 第 ui.slot 张对应这一屏,卡片由主页自己画（C）。各项都是文字:temp 是当前温度的数字串,为空（或不写）
+ * = 还没有数据,这时只画地名 / "--" / status 那一句;icon 写图标名、color 写它的颜色（同 ui.icon）。
+ * 只有画在天气页上的实例有效:别的实例调用什么都不做、返回 false。
+ * 只存进主页的表里就返回:卡片由主页 1 秒一次的刷新照它画,最多晚 1 秒 */
+static JSValue ui_home_card(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv)
+{
+    app_js_inst_t *in = app_js_inst_of(ctx);
+    home_wx_t c;
+    JSValue v;
+    const char *s;
+
+    (void)this_val;
+    if (in == NULL || in->slot >= UI_WX_CARDS_MAX ||
+        in->page < UI_PAGE_ID_WEATHER || in->page >= UI_PAGE_ID_WEATHER + UI_WX_CARDS_MAX)
+        return JS_FALSE;
+    if (argc < 1 || !JS_IsObject(argv[0]))
+        return JS_ThrowTypeError(ctx, "ui.homeCard: expected an object like {name, temp, …}");
+
+    memset(&c, 0, sizeof(c));
+    c.icon_color = UI_COL_SKY;
+    if (!opt_str(ctx, argv[0], "name", c.name, sizeof(c.name)) ||
+        !opt_str(ctx, argv[0], "temp", c.temp, sizeof(c.temp)) ||
+        !opt_str(ctx, argv[0], "text", c.text, sizeof(c.text)) ||
+        !opt_str(ctx, argv[0], "rain", c.rain, sizeof(c.rain)) ||
+        !opt_str(ctx, argv[0], "hum", c.hum, sizeof(c.hum)) ||
+        !opt_str(ctx, argv[0], "uv", c.uv, sizeof(c.uv)) ||
+        !opt_str(ctx, argv[0], "status", c.status, sizeof(c.status)))
+        return JS_EXCEPTION;   /* 转字符串时抛的异常原样交回脚本 */
+
+    /* 图标:名字 → 字形;不写 / 空串 = 卡片上不显示 */
+    v = JS_GetPropertyStr(ctx, argv[0], "icon");
+    const bool no_icon = JS_IsUndefined(v) || JS_IsNull(v);
+    s = no_icon ? NULL : JS_ToCStringLen2(ctx, NULL, v, 0);
+    JS_FreeValue(ctx, v);
+    if (s == NULL && !no_icon)
+        return JS_EXCEPTION;
+    if (s != NULL) {
+        if (s[0] != '\0') {
+            const int i = icon_find(s);
+            if (i < 0) {
+                JS_ThrowTypeError(ctx, "ui.homeCard: unknown icon name '%s'", s);
+                JS_FreeCString(ctx, s);
+                return JS_EXCEPTION;
+            }
+            utf8_put(c.icon, k_icons[i].cp);
+        }
+        JS_FreeCString(ctx, s);
+    }
+    if (!opt_color(ctx, argv[0], "homeCard", &c.icon_color))
+        return JS_EXCEPTION;
+
+    home_cards_set_wx(in->slot, &c);
+    return JS_TRUE;
 }
 
 /* 取合法句柄:不在范围里或没分配 → 抛异常、返回 false */
@@ -743,6 +825,7 @@ bool app_js_ui_register(JSContext *ctx)
     JS_SetPropertyStr(ctx, obj, "show", JS_NewCFunction(ctx, ui_show, "show", 1));
     JS_SetPropertyStr(ctx, obj, "hide", JS_NewCFunction(ctx, ui_hide, "hide", 1));
     JS_SetPropertyStr(ctx, obj, "del", JS_NewCFunction(ctx, ui_del, "del", 1));
+    JS_SetPropertyStr(ctx, obj, "homeCard", JS_NewCFunction(ctx, ui_home_card, "homeCard", 1));
     JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, APP_UI_JS_HOST_W));
     JS_SetPropertyStr(ctx, obj, "height", JS_NewInt32(ctx, APP_UI_JS_HOST_H));
     JS_SetPropertyStr(ctx, obj, "slot", JS_NewInt32(ctx, in->slot));

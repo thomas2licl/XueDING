@@ -44,8 +44,9 @@ extern const lv_image_dsc_t boot_logo_dsc;
 #define BOOT_LOGO_SHOW_MS   3000
 
 /* ---- 中文字体（U2,fonts/ 目录,lv_font_conv 生成,再生成方法见 tools/fonts/）----
- * noto_sans_sc_16/24：GB2312 一级 3755 字+UI 符号（二级字和生僻字没有;脚本 / 界面里写中文文案前先核字库,
- *   核法见 tools/fonts/README.md;语音识别结果里的生僻字同理会画成方框）
+ * noto_sans_sc_16/24：GB2312 全集 6763 字（一级 3755 + 二级 3008,2026-12-26 扩;之前只有一级）+UI 符号
+ *   （GB2312 以外的生僻字、繁体字没有;脚本 / 界面里写中文文案前先核字库,核法见 tools/fonts/README.md;
+ *   语音识别结果里的生僻字同理会画成方框。24 号字库的位图超过 1MB,靠 sdkconfig 的 LV_FONT_FMT_TXT_LARGE）
  * noto_num_64：64px 数字等宽（adv_w 全 568,时间跳动不抖;仅 0-9 : % - +）
  * noto_num_160：夜间层时间用（U12,2026-12-07）——行高 122,数字墨迹 ~75×120,居中占 172 屏高的 70%;
  *   仅 0-9 : 空格;冒号(adv 44.5)与空格(adv 35.8)宽度不同,所以时/冒号/分拆三个定宽标签各自对齐,秒闪烁不抖。
@@ -91,8 +92,9 @@ static bool s_batt_valid = false;
 /* ------------------------------------------------------------------ */
 /* 主页 v2（U3,2026-11-21）:三槽卡片系统（ui_home_cards）
  *   三等分槽,每槽独立上下滑循环切换摘要卡片(滑动切换 160ms),左右滑切页不受影响
- *   卡片=插件(create/refresh)——当前 5 张:时钟2(时间/日期/闹钟+状态行:电池/WiFi/蓝牙)、
- *   WiFi(U8:热点名/六态/信号/IP)、倒计时 为定稿样式;天气(占位)、提醒(占位)待接入
+ *   卡片=插件(create/refresh)——固定 4 张:时钟2(时间/日期/闹钟+状态行:电池/WiFi/蓝牙)、
+ *   WiFi(U8:热点名/六态/信号/IP)、倒计时 为定稿样式,提醒为占位;另有天气卡（2026-12-26,U17）:
+ *   一个显示的地点一张、跟着天气页数增减,数据由 weather.js 经 ui.homeCard 交来（设计/主页天气卡设计.md）
  * 主页不因夜间模式换版式:夜间是整屏盖住的独立覆盖层（U12,2026-12-07 落地,见文件头与 night_layer_*） */
 
 static lv_timer_t *v2_home_timer;
@@ -795,13 +797,14 @@ static int locs_shown_count(void)
     return (shown >= 1) ? ((shown > UI_WX_PAGES_MAX) ? UI_WX_PAGES_MAX : shown) : 1;
 }
 
-/* 按设置拼出页面顺序,返回页数 */
+/* 按设置拼出页面顺序,返回页数。天气页几页,主页的天气卡就是几张（2026-12-26）——同一份数 */
 static int order_build(uint8_t *out)
 {
     int n = 0;
 
     out[n++] = UI_PAGE_ID_HOME;
     const int wx = locs_shown_count();
+    home_cards_set_wx_count(wx);
     for (int i = 0; i < wx; i++)
         out[n++] = (uint8_t)(UI_PAGE_ID_WEATHER + i);
     for (int i = 0; i < 4; i++)              /* 自定义槽位,按槽位号 */

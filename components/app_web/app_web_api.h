@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-/* GET /api/state:全量状态（版本 / 开机时长 / 网络 / 内存 / 地点 / 闹钟 / 显示 / 声音 / 脚本 / 天气缓存） */
+/* GET /api/state:全量状态（版本 / 开机时长 / 网络 / 内存 / 页面顺序 / 地点 / 闹钟 / 显示 / 声音 / 自定义槽位 / 天气缓存） */
 esp_err_t app_web_api_state(httpd_req_t *req);
 
 /* POST /api/display:显示与夜间,整份 {b_day, b_night, n_on, n_start, n_end}。
@@ -31,7 +31,8 @@ esp_err_t app_web_api_sound(httpd_req_t *req);
 esp_err_t app_web_api_alarms(httpd_req_t *req);
 
 /* POST /api/locs:地点库整份覆盖,数组 ≤5 条 {n, la, lo, s},显示的 ≤4 条。写进脚本的键值存储
- * （NVS js/locs）并发 LL_EV_STORE_CHANGED,天气脚本收到后换到第一个显示的地点 */
+ * （NVS js/locs）并发 LL_EV_STORE_CHANGED;天气各屏收到后各自按 ui.slot 重新认领地点,
+ * app_ui 同时重排页面数和主页天气卡的张数 */
 esp_err_t app_web_api_locs(httpd_req_t *req);
 
 /* （原 POST /api/script、/api/script/reset —— 整份脚本压过内嵌 weather.js 的那条上传路,2026-12-25 按槽位上传后取消） */

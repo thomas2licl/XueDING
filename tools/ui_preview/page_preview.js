@@ -34,25 +34,31 @@ if (!scriptPath || !outPath) {
 
 // ---- 字体 C 文件 → { lineH, base, cmap: 码位→字形号, glyphs: [起始字节, 步进, 宽, 高, x 偏移, y 偏移], bitmap } ----
 const hexes = s => (s.match(/0x[0-9a-fA-F]+/g) || []).map(h => parseInt(h, 16));
+// unicode_list 写的是 16 进制,glyph_id_ofs_list（uint8_t）写的是 10 进制,两种都要认
+// （2026-12-26 字库扩到 GB2312 全集后才有带空洞的 FORMAT0_FULL 段,以前没这种数组）
+const nums = s => (s.match(/0x[0-9a-fA-F]+|\d+/g) || []).map(h => /^0x/i.test(h) ? parseInt(h, 16) : Number(h));
 
 function parseFont(name) {
     const src = fs.readFileSync(path.join(FONT_DIR, name), 'latin1');
     const body = re => { const m = src.match(re); return m ? m[1] : ''; };
-    const list = nm => hexes(body(new RegExp(nm + '\\[\\] = \\{([\\s\\S]*?)\\};')));
+    const list = nm => nums(body(new RegExp(nm + '\\[\\] = \\{([\\s\\S]*?)\\};')));
     // 字形表下标就是字形号:数组第一项是 "id = 0 reserved" 那一条,它也被正则数进去,别再多垫一个
     const glyphs = [];
     for (const g of src.matchAll(/\{\.bitmap_index = (\d+), \.adv_w = (\d+), \.box_w = (\d+), \.box_h = (\d+), \.ofs_x = (-?\d+), \.ofs_y = (-?\d+)\}/g))
         glyphs.push(g.slice(1, 7).map(Number));
+    // 字形号的算法照 LVGL 的 get_glyph_dsc_id（lv_font_fmt_txt.c）:*_TINY = 起始号 + 序号,
+    // 其余 = 起始号 + 偏移表里的值;FORMAT0_FULL 里不在首位的 0 = 这个码位没有
     const cmap = new Map();
     for (const m of src.matchAll(/\.range_start = (\d+), \.range_length = (\d+), \.glyph_id_start = (\d+),\s*\.unicode_list = (\w+), \.glyph_id_ofs_list = (\w+), \.list_length = (\d+), \.type = LV_FONT_FMT_TXT_CMAP_(\w+)/g)) {
         const start = Number(m[1]), length = Number(m[2]), gidStart = Number(m[3]), type = m[7];
-        if (type.includes('SPARSE')) {
-            const base = m[4].endsWith('FULL') ? 0 : start;
-            const cps = list(m[4]), ofs = type.endsWith('TINY') ? null : list(m[5]);
-            for (let i = 0; i < Number(m[6]); i++) cmap.set(cps[i] + base, ofs ? ofs[i] : gidStart + i);
+        if (type === 'FORMAT0_TINY') {
+            for (let i = 0; i < length; i++) cmap.set(start + i, gidStart + i);
+        } else if (type === 'FORMAT0_FULL') {
+            const ofs = list(m[5]);
+            for (let i = 0; i < length; i++) if (i === 0 || ofs[i] !== 0) cmap.set(start + i, gidStart + ofs[i]);
         } else {
-            const ofs = type.endsWith('TINY') ? null : list(m[5]);
-            for (let i = 0; i < length; i++) cmap.set(start + i, ofs ? ofs[i] : gidStart + i);
+            const cps = list(m[4]), ofs = type.endsWith('TINY') ? null : list(m[5]);
+            for (let i = 0; i < Number(m[6]); i++) cmap.set(cps[i] + start, gidStart + (ofs ? ofs[i] : i));
         }
     }
     return { lineH: Number(src.match(/\.line_height = (\d+)/)[1]), base: Number(src.match(/\.base_line = (\d+)/)[1]),
@@ -95,6 +101,8 @@ function runScript(file, samples, swipe) {
         show: id => { need(id).hidden = false; return true; },
         hide: id => { need(id).hidden = true; return true; },
         del: id => objs.delete(id),
+        // 主页的天气卡不在这个预览里（那是主页 C 画的）:脚本交来的摘要收下就丢
+        homeCard: () => true,
     };
     const sandbox = {
         ui,

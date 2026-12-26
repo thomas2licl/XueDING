@@ -159,6 +159,11 @@ static void log_error_value(app_js_inst_t *in, JSContext *ctx, JSValueConst exc,
     if (JS_IsString(stack))
         st = JS_ToCStringLen2(ctx, NULL, stack, 0);
     ESP_LOGE(TAG, "[%s] %s: %s%s%s", in->name, what, msg ? msg : "?", st ? "\n" : "", st ? st : "");
+    /* 这个 js 任务的栈到此刻为止最少剩过多少（FreeRTOS 的水位,字节数）。"Maximum call stack size exceeded"
+     * 时拿它分清:水位很低 = 真有一段递归把 C 栈用到了 64KB 上限;水位还很高 = 不是栈深的事,另有原因
+     * （2026-12-26 开机时天气实例 wx2 的取数回调偶发过一次,没查清;PROJECT_MEMORY） */
+    ESP_LOGE(TAG, "[%s] js task stack: %u B free at the lowest point (task stack %u B)",
+             in->name, (unsigned)uxTaskGetStackHighWaterMark(NULL), (unsigned)JS_TASK_STACK);
     if (msg != NULL) {
         size_t n = strcspn(msg, "\n");   /* 只要第一行 */
         if (n >= sizeof(in->last_error))
@@ -468,7 +473,7 @@ static const struct {
     { "batteryState",   LL_EV_BATTERY_STATE,    0 },
     { "weatherUpdated", LL_EV_WEATHER_UPDATED,  0 },
     { "storeChanged",   LL_EV_STORE_CHANGED,    EV_PLEN_STR },   /* 字符串:改了的键名（设备管理页写地点库 locs） */
-    { "swipe",          LL_EV_SWIPE,            EV_PLEN_SWIPE }, /* 对象 {dir, scr, x}:天气页上的上下滑（2026-12-24） */
+    { "swipe",          LL_EV_SWIPE,            EV_PLEN_SWIPE }, /* 对象 {dir, scr, x}:脚本页（天气 / 自定义）上的上下滑（2026-12-24 加,12-25 起所有脚本页） */
 };
 
 /* esp_event 的 sys_evt 任务栈很小:只查表、投作业（投给订阅者所在的那个实例） */
